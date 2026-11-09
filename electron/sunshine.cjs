@@ -734,6 +734,17 @@ function dropViewer(id) {
   }
 }
 
+/** The computer's sound to viewers on or off, during the stream too. */
+function setAudio(on) {
+  if (!tunnel) return;
+  streamLog("host", `sound ${on ? "on" : "off"}`);
+  try {
+    tunnel.child.stdin.write(`audio ${on ? 1 : 0}\n`);
+  } catch {
+    // gone with the tunnel
+  }
+}
+
 /** An address typed by the user (an IP or a DynDNS name) as a public IPv4 address, or "". */
 async function publicAddress(name) {
   const host = String(name ?? "").trim().toLowerCase();
@@ -915,6 +926,7 @@ function init(opts) {
   handle(ipcMain, "app:sun-devices", () => ({ displays: displays() }));
   handle(ipcMain, "app:sun-peer", (_e, id, key, nat, cands) => addViewer(String(id), String(key), String(nat), cands));
   handle(ipcMain, "app:sun-drop", (_e, id) => dropViewer(String(id)));
+  handle(ipcMain, "app:sun-audio", (_e, on) => setAudio(!!on));
   handle(ipcMain, "app:sun-approve", async (_e, id, pin, name) => {
     if (!PAIRING_ID.test(String(id)) || !/^\d{4}$/.test(String(pin))) return { ok: false };
     const res = await api("POST", "/api/pin", { pairing_id: String(id), pin: String(pin), name: String(name ?? "").slice(0, 255) });

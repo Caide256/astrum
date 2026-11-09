@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld("desktop", {
   onSunEvent: (cb) => listen("app:sun-event", cb),
   sunPeer: (id, key, nat, cands) => ipcRenderer.invoke("app:sun-peer", id, key, nat, cands),
   sunDrop: (id) => ipcRenderer.invoke("app:sun-drop", id),
+  sunAudio: (on) => ipcRenderer.invoke("app:sun-audio", !!on),
   netCheck: () => ipcRenderer.invoke("app:net-check"),
   sunPrewarm: (settings) => ipcRenderer.invoke("app:sun-prewarm", settings),
   streamLog: (text) => ipcRenderer.invoke("app:stream-log", text),

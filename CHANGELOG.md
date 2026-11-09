@@ -5,6 +5,32 @@ GitHub uses the same two sections, and the app shows the one of its language in
 the update window. Mentions like `@everyone` always go in backticks: GitHub takes
 a bare mention for a GitHub user and lists that user as a contributor of the release.
 
+## 0.9.13
+
+<details>
+<summary>English</summary>
+
+- **People in a voice channel are shown again.** Two people who came to an empty channel at the same moment (or from different homeservers) could end up in two calls on two media servers: each saw only themselves and nobody heard anybody. An empty call now always goes to the media server of the channel's homeserver, so everyone picks the same one. If a call has split anyway, the side that came later and sits alone moves over to the other by itself, and the list of the channel shows those on the other server too.
+- **Several pictures in one message.** Files sent together go as one message: the pictures in a grid, the text above them. Other Matrix apps still show them one after another. Deleting the message deletes all of them.
+- **Where the sound of Sunshine streams plays:** Settings, Streams, "Sound of streams". It can go to other headphones or speakers than the call; streams being watched switch at once.
+- **A stream in a window of its own has its sound controls:** on or off, the volume and, for Sunshine streams, the output device, in the top right corner. They hide when the mouse rests and show when it moves, in full screen too.
+- **The sound of an own Sunshine stream switches on and off during the stream:** the switch in the share window or in the settings works at once, viewers stay connected.
+- Fixed: the buttons of a stream in full screen vanished in the top right corner as soon as the mouse came near. The title bar of the window stayed under the picture and took the mouse. A click on a stream in full screen no longer throws it out of full screen either.
+
+</details>
+
+<details>
+<summary>Русский</summary>
+
+- **Люди в голосовом канале снова видны.** Двое, зашедшие в пустой канал одновременно (или с разных хоумсерверов), могли оказаться в двух звонках на двух медиасерверах: каждый видел только себя, и никто никого не слышал. Теперь пустой звонок всегда идёт на медиасервер хоумсервера канала, так что все выбирают один и тот же. Если звонок всё же раскололся, тот, кто зашёл позже и сидит один, сам переезжает к остальным, а в списке канала видны и те, кто на другом сервере.
+- **Несколько картинок в одном сообщении.** Файлы, отправленные вместе, идут одним сообщением: картинки сеткой, текст над ними. Другие приложения Matrix по-прежнему показывают их по очереди. Удаление сообщения удаляет их все.
+- **Куда идёт звук стримов Sunshine:** Настройки, Стримы, «Звук стримов». Его можно вывести на другие наушники или колонки, не туда, где звонок; открытые стримы переключаются сразу.
+- **У стрима в отдельном окне есть настройки звука:** вкл/выкл, громкость и для стримов Sunshine устройство вывода, в правом верхнем углу. Прячутся, когда мышь стоит, и появляются, когда она двигается, в полноэкранном режиме тоже.
+- **Звук своего стрима Sunshine включается и выключается прямо во время стрима:** переключатель в окне демонстрации или в настройках срабатывает сразу, зрители не отключаются.
+- Исправлено: кнопки стрима на весь экран пропадали в правом верхнем углу, стоило подвести к ним мышь. Заголовок окна оставался под картинкой и перехватывал мышь. И клик по стриму на весь экран больше не выкидывает из полноэкранного режима.
+
+</details>
+
 ## 0.9.12
 
 <details>

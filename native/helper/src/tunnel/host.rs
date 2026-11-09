@@ -7,6 +7,7 @@
 //!   peer <id> <viewer key> <nat> <candidates>   a viewer the streamer let in
 //!   cand <address>                               one more candidate (the router's port, a forwarded one)
 //!   drop <id>                                    end that viewer's session
+//!   audio <0/1>                                  the computer's sound off or on, during the stream too
 //!   stop                                         (or the end of input) end everything
 //!
 //! An "offer" carries this side's candidates as they are at that moment: the
@@ -71,7 +72,8 @@ struct Host {
     sessions: Mutex<HashMap<u32, Arc<Session>>>,
     /// Addresses packets came from that were not a session's: reported once, for the stream log.
     stray: Heard,
-    audio: bool,
+    /// The computer's sound goes to viewers: switched from the app while the stream runs.
+    audio: AtomicBool,
     pid: u32,
     audio_running: AtomicBool,
     pcm_seq: AtomicU32,
@@ -112,8 +114,10 @@ impl Host {
     }
 
     /// The sound starts with the first viewer and stops when the last one is gone.
+    /// Switched off, it goes on as silent frames: the viewers' players keep
+    /// their pace and the sound is back at once when it is switched on again.
     fn wake_audio(self: &Arc<Self>) {
-        if !self.audio || self.audio_running.swap(true, Ordering::SeqCst) {
+        if !self.audio.load(Ordering::Relaxed) || self.audio_running.swap(true, Ordering::SeqCst) {
             return;
         }
         let host = self.clone();
@@ -132,9 +136,10 @@ impl Host {
                 // one goes out as its number alone: the viewer plays 5 ms of silence.
                 // A viewer whose network loses frames gets the one before each frame
                 // again just ahead of it: a single lost frame is there after all.
+                let off = !host.audio.load(Ordering::Relaxed);
                 for frame in chunk.chunks(crate::audio::CHUNK / 2) {
                     let seq = host.pcm_seq.fetch_add(1, Ordering::Relaxed);
-                    let silent = frame.chunks_exact(2).all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= QUIET_SAMPLE);
+                    let silent = off || frame.chunks_exact(2).all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= QUIET_SAMPLE);
                     let packet = |seq: u32, data: &[u8]| {
                         let mut p = Vec::with_capacity(5 + data.len());
                         p.push(PCM);
@@ -373,7 +378,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         socks: Arc::new(Socks::new(v4, v6sock)),
         sessions: Mutex::new(HashMap::new()),
         stray: Heard::default(),
-        audio,
+        audio: AtomicBool::new(audio),
         pid,
         audio_running: AtomicBool::new(false),
         pcm_seq: AtomicU32::new(0),
@@ -438,6 +443,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             ["drop", id] => {
                 for s in host.list().into_iter().filter(|s| s.id == *id) {
                     host.close(s.link.sid, "dropped");
+                }
+            }
+            ["audio", on] => {
+                host.audio.store(*on == "1", Ordering::Relaxed);
+                if *on == "1" && host.list().iter().any(|s| s.up.load(Ordering::Relaxed)) {
+                    host.wake_audio();
                 }
             }
             ["stop"] => break,

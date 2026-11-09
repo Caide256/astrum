@@ -1,9 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { avatarMxc, displayName, flashNotice } from "../app.ts";
 import { openLogs } from "../desktop.ts";
 import { fmtDateTime, t, type Key } from "../i18n/index.ts";
-import { ML_CODECS, ML_FPS, ML_HEIGHTS, ML_KBPS_MAX, ML_KBPS_MIN, autoKbps, forgetHost, hasMoonlight, ml, pictureFor, setQuality, type MlCodec, type MlStep, type MlWatch } from "../moonlight.ts";
+import {
+  ML_CODECS,
+  ML_FPS,
+  ML_HEIGHTS,
+  ML_KBPS_MAX,
+  ML_KBPS_MIN,
+  autoKbps,
+  forgetHost,
+  hasMoonlight,
+  ml,
+  pictureFor,
+  setQuality,
+  setStreamSink,
+  type MlCodec,
+  type MlStep,
+  type MlWatch,
+} from "../moonlight.ts";
 import { setPlayerPrefs, usePlayerPrefs } from "../prefs.ts";
 import { useStore } from "../store.ts";
 import {
@@ -152,7 +168,31 @@ function QualitySection() {
         )}
         <span className="state">{q.kbps ? t("ml.bitrate.manual.hint") : t("ml.bitrateAuto.hint")}</span>
       </div>
+      <StreamSinkField />
     </>
+  );
+}
+
+/** The output device for the sound of Sunshine streams. */
+function StreamSinkField() {
+  const sink = useStore(ml, (s) => s.sink);
+  const speakers = useSyncExternalStore(voice.subscribe, () => voice.getState().devices.speakers);
+  useEffect(() => {
+    if (!voice.getState().devices.speakers.length) void voice.refreshDevices();
+  }, []);
+  return (
+    <div className="field">
+      <label>{t("ml.sink")}</label>
+      <select value={sink} onChange={(e) => setStreamSink(e.target.value)}>
+        <option value="">{t("ml.sink.call")}</option>
+        {speakers.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.label}
+          </option>
+        ))}
+      </select>
+      <span className="state">{t("ml.sink.hint")}</span>
+    </div>
   );
 }
 
@@ -280,6 +320,7 @@ export function SunSourceFields() {
   const settings = useStore(sun, (s) => s.settings);
   const devices = useStore(sun, (s) => s.devices);
   const noSound = useStore(sun, (s) => s.noSound);
+  const live = useStore(sun, (s) => s.live);
   useEffect(() => {
     if (!devices) void loadDevices();
   }, [devices]);
@@ -298,7 +339,12 @@ export function SunSourceFields() {
             ))}
         </select>
       </div>
-      <Toggle checked={settings.audio} onChange={(audio) => setSunSettings({ audio })} title={t("sun.audio")} hint={t("sun.audio.hint")} />
+      <Toggle
+        checked={settings.audio}
+        onChange={(audio) => setSunSettings({ audio })}
+        title={t("sun.audio")}
+        hint={live ? `${t("sun.audio.hint")}. ${t("sun.audio.live")}` : t("sun.audio.hint")}
+      />
       {noSound && <div className="note warn">{t("sun.audio.failed")}</div>}
       <Toggle checked={settings.fixedFps} onChange={(fixedFps) => setSunSettings({ fixedFps })} title={t("sun.fixedFps")} hint={t("sun.fixedFps.hint")} />
     </>

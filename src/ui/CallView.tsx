@@ -287,7 +287,8 @@ function TileView({
         ref={box}
         className={`ctile stream ${focused ? "focused" : ""}`}
         style={style}
-        onClick={onFocus}
+        // in full screen a click must not move the tile elsewhere: it would drop out of full screen
+        onClick={() => !document.fullscreenElement && onFocus()}
         onDoubleClick={() => video && !windowed && toggleFullscreen(box.current)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -314,7 +315,7 @@ function TileView({
       ref={box}
       className={`ctile member ${member.speaking ? "speaking" : ""} ${focused ? "focused" : ""}`}
       style={{ ...style, ...(video && !windowed ? { background: "#000" } : bannerStyle) }}
-      onClick={onFocus}
+      onClick={() => !document.fullscreenElement && onFocus()}
       onDoubleClick={() => video && !windowed && toggleFullscreen(box.current)}
       onContextMenu={(e) => {
         if (!member.userId) return;

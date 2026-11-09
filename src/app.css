@@ -2868,6 +2868,44 @@ button.hangup:hover:not(:disabled) {
   object-fit: contain;
 }
 
+/* files sent together: the pictures of one message in a grid */
+.album {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  max-width: min(420px, 100%);
+}
+
+.album.two {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.album.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.album-cell {
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--bg-1);
+}
+
+.album-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.album-cell.placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .media.placeholder {
   display: grid;
   place-items: center;

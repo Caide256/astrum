@@ -647,6 +647,7 @@ function ChannelList() {
   const activeChannel = useStore(app, (s) => s.activeChannel);
   const occupants = useStore(app, (s) => s.occupants);
   const voiceChannel = useStore(app, (s) => s.voiceChannel);
+  const elsewhere = useStore(app, (s) => s.elsewhere);
   const flags = useCallFlags(voiceChannel);
   useMutes();
 
@@ -717,12 +718,13 @@ function ChannelList() {
   const can = access(server?.spaceId ?? null);
   void tick;
 
-  // in the own call the connected people are known exactly; the room state may lag or hold ghosts
+  // in the own call the connected people are known exactly; the room state may lag or hold ghosts.
+  // Those in the call on another media server are not connected here, but they are there
   const occupantsOf = (roomId: string): string[] => {
     const listed = occupants[roomId] ?? [];
     if (roomId !== voiceChannel || !flags) return listed;
     const live = [...flags.keys()].filter(Boolean);
-    return [...new Set([...live, ...listed.filter((u) => flags.has(u))])];
+    return [...new Set([...live, ...listed.filter((u) => flags.has(u) || elsewhere.includes(u))])];
   };
   const editChannel = (roomId: string) => {
     openServerSettings("channels");
@@ -1272,6 +1274,39 @@ function MessageMedia({ media }: { media: Media }) {
   );
 }
 
+/** One picture of an album: a cell of the grid, cut to fill it. */
+function AlbumImage({ media }: { media: Media }) {
+  const url = useMediaSrc(media, true);
+  return url ? (
+    <button className="album-cell" onClick={() => openImage(url, media.name)} onContextMenu={imageMenuHandler(url, media.name)} title={t("chat.openImage")}>
+      <img src={url} alt={media.name} loading="lazy" />
+    </button>
+  ) : (
+    <div className="album-cell placeholder">{t("chat.loadingImage")}</div>
+  );
+}
+
+/** Files sent together, in one message: the pictures in a grid, the rest under it. */
+function AlbumMedia({ list }: { list: Media[] }) {
+  const images = list.filter((x) => x.kind === "image");
+  const rest = list.filter((x) => x.kind !== "image");
+  return (
+    <>
+      {images.length === 1 && <MessageMedia media={images[0]} />}
+      {images.length > 1 && (
+        <div className={`album ${images.length === 2 || images.length === 4 ? "two" : "three"}`}>
+          {images.map((x, i) => (
+            <AlbumImage key={`${x.mxc}-${i}`} media={x} />
+          ))}
+        </div>
+      )}
+      {rest.map((x, i) => (
+        <MessageMedia key={`${x.mxc}-${i}`} media={x} />
+      ))}
+    </>
+  );
+}
+
 const TEXT_EXT = /\.(md|markdown|txt|log|csv|json|ya?ml|xml|ini|cfg|toml|conf|sh|bat|ps1|py|js|ts|tsx|jsx|c|cpp|h|hpp|cs|java|kt|go|rs|rb|php|lua|sql|css|html?)$/i;
 const TEXT_MAX = 512 * 1024;
 
@@ -1455,7 +1490,7 @@ const MessageRow = memo(function MessageRow({ m, roomId, lit }: { m: Message; ro
             )}
           </div>
         )}
-        {m.media && <MessageMedia media={m.media} />}
+        {m.media && (m.album.length ? <AlbumMedia list={[m.media, ...m.album.map((a) => a.media)]} /> : <MessageMedia media={m.media} />)}
         {m.previews.map((p) => (
           <LinkCard key={p.url} preview={p} onRemove={m.own && m.state === "sent" ? () => void removePreview(m.id, p.url) : undefined} />
         ))}

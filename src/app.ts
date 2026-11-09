@@ -136,6 +136,8 @@ export type Message = {
   canPin: boolean;
   /** Color of the sender's role on this server, empty for none. */
   color: string;
+  /** The files sent together with this one (see ALBUM), shown in this message: their events and media. */
+  album: { id: string; media: Media }[];
 };
 
 export type Member = {
@@ -181,6 +183,8 @@ export type AppState = {
   activeChannel: string | null;
   messages: Message[];
   occupants: Record<string, string[]>;
+  /** People in the own channel's call on another media server: in the room, not in our media session. */
+  elsewhere: string[];
   voiceChannel: string | null;
   /** A call ringing in from a direct chat. */
   ringing: DirectRing | null;
@@ -295,6 +299,7 @@ export const app = createStore<AppState>({
   activeChannel: null,
   messages: [],
   occupants: {},
+  elsewhere: [],
   voiceChannel: null,
   ringing: null,
   calling: null,
@@ -682,6 +687,7 @@ export async function doLogout(): Promise<void> {
     activeChannel: null,
     messages: [],
     occupants: {},
+    elsewhere: [],
     ringing: null,
     calling: null,
     rejoin: null,
@@ -975,16 +981,76 @@ function checkGhosts(room: Room): void {
   }
 }
 
+/** Since when this client sits alone on its media server while the call is on another one. */
+let splitSince = 0;
+/** The join that already moved over once: a call is not chased around in circles. */
+let splitMoved = "";
+/** How long a split lasts before this side moves: a moment for the others to arrive or leave. */
+const SPLIT_MS = 6_000;
+
+/**
+ * One channel, two calls: people who came to an empty call at the same
+ * moment, or through backup media servers, sit in one room on two media
+ * servers, and neither hears nor sees the other. Those on the other server
+ * are returned, to be listed; the side whose membership is newer, sitting
+ * alone, moves over to the older one, as a fresh join would have.
+ */
+function checkSplit(room: Room): string[] {
+  const c = client;
+  const info = membershipInfo;
+  const st = voice.getState();
+  if (!c || !info || info.roomId !== room.roomId || !st.connected || !mediaFocus) {
+    splitSince = 0;
+    return [];
+  }
+  const ours = mediaFocus.replace(/\/+$/, "");
+  const me = c.getUserId();
+  const list = rtc.memberships(room).filter((m) => !m.expired && !ghosts.has(ghostKey(m)));
+  const away = list.filter((m) => {
+    const theirs = rtc.focusOf(m).replace(/\/+$/, "");
+    return m.sender !== me && !!theirs && theirs !== ours;
+  });
+  if (!away.length) {
+    splitSince = 0;
+    return [];
+  }
+  const mine = list.find((m) => m.sender === me && m.stateKey === info.stateKey);
+  const oldest = Math.min(...away.map(rtc.joinedAt));
+  const movable = !!mine && rtc.joinedAt(mine) > oldest && voice.presentIdentities().length <= 1 && !st.screen && !st.sunshine && splitMoved !== info.stateKey + mine.eventId;
+  if (!movable) splitSince = 0;
+  else if (!splitSince) {
+    splitSince = Date.now();
+    // looked at again once the moment is over, events or not
+    window.setTimeout(() => refreshOccupants(), SPLIT_MS + 500);
+  } else if (Date.now() - splitSince > SPLIT_MS) {
+    splitSince = 0;
+    splitMoved = info.stateKey + mine.eventId;
+    appLog(`voice: the call in ${callPlaceName(room.roomId)} is on ${rtc.focusOf(away[0])}, not on ${ours}: moving over`);
+    void moveToCall(room.roomId);
+  }
+  return [...new Set(away.map((m) => m.sender))];
+}
+
+async function moveToCall(roomId: string): Promise<void> {
+  if (app.get().voiceChannel !== roomId) return;
+  await leaveVoice();
+  await rejoinCall(roomId);
+}
+
 export function refreshOccupants(): void {
   if (!client) return;
   const occupants: Record<string, string[]> = {};
   const live = app.get().voiceChannel;
+  let elsewhere: string[] = [];
   for (const server of app.get().servers) {
     for (const channel of server.channels) {
       if (channel.kind !== "voice") continue;
       const room = client.getRoom(channel.roomId);
       if (!room) continue;
-      if (channel.roomId === live) checkGhosts(room);
+      if (channel.roomId === live) {
+        checkGhosts(room);
+        elsewhere = checkSplit(room);
+      }
       occupants[channel.roomId] = rtc.participantsInCall(room, (m) => ghosts.has(ghostKey(m)));
     }
   }
@@ -992,10 +1058,14 @@ export function refreshOccupants(): void {
   for (const d of app.get().directs) {
     const room = client.getRoom(d.roomId);
     if (!room) continue;
-    if (d.roomId === live) checkGhosts(room);
+    if (d.roomId === live) {
+      checkGhosts(room);
+      elsewhere = checkSplit(room);
+    }
     occupants[d.roomId] = rtc.participantsInCall(room, (m) => ghosts.has(ghostKey(m)));
   }
-  app.set({ occupants });
+  const same = elsewhere.length === app.get().elsewhere.length && elsewhere.every((u) => app.get().elsewhere.includes(u));
+  app.set(same ? { occupants } : { occupants, elsewhere });
   checkRing(occupants);
 }
 
@@ -1081,6 +1151,7 @@ function refreshMessages(): void {
   const colorOf = (userId: string) => (space ? (admin.roleAt(roles, admin.levelOf(space, userId))?.color ?? "") : "");
   const canPin = msg.canPin(room, self);
   const memo = new Map<string, { print: string; msg: Message }>();
+  const albumHeads = new Map<string, Message>();
 
   for (const ev of events) {
     const type = ev.getType();
@@ -1128,7 +1199,16 @@ function refreshMessages(): void {
       pinned: pinSet.has(ev.getId() ?? ""),
       canPin,
       color: colorOf(sender),
+      album: [],
     };
+    // the next files of an album join its first message
+    const album = media ? albumOf(content) : "";
+    const head = album ? albumHeads.get(album) : undefined;
+    if (head && head.sender === sender && media && !edited) {
+      head.album.push({ id: next.id, media });
+      continue;
+    }
+    if (album) albumHeads.set(album, next);
     messages.push(next);
   }
 
@@ -1302,6 +1382,19 @@ function historyOf(room: Room, events: MatrixEvent[]): AppState["history"] {
  * `file` together with the key. Captions follow MSC2530: if `filename` is set
  * and differs from `body`, the body is the caption.
  */
+/**
+ * Several files sent at once: Matrix has no message with several files, so
+ * each goes as a message of its own, all marked with the same album. This
+ * app shows them as one message, the pictures in a grid; other apps show
+ * them one after another.
+ */
+const ALBUM = `${BRAND.appId}.album`;
+
+function albumOf(content: Record<string, any>): string {
+  const id = content[ALBUM]?.id;
+  return typeof id === "string" && /^[a-z0-9]{6,40}$/i.test(id) ? id : "";
+}
+
 function mediaOf(content: Record<string, any>): Media | null {
   const file = content.file && typeof content.file.url === "string" ? (content.file as EncryptedFile) : null;
   const mxc = String(file?.url ?? content.url ?? "");
@@ -1766,13 +1859,14 @@ function mimeByName(name: string): string {
  * One attachment. In an encrypted room the file is encrypted here and the
  * server stores only ciphertext, as in Element. Captions follow MSC2530.
  */
-async function sendAttachment(roomId: string, file: File, caption: string, reply: ReplyPreview | null): Promise<void> {
+async function sendAttachment(roomId: string, file: File, caption: string, reply: ReplyPreview | null, album = ""): Promise<void> {
   const c = client;
   if (!c) return;
   try {
     const content = await buildAttachment(roomId, file, caption);
     if (!content) return;
     if (reply) content["m.relates_to"] = { "m.in_reply_to": { event_id: reply.eventId } };
+    if (album) content[ALBUM] = { id: album };
     await c.sendMessage(roomId, content as never);
   } catch (e) {
     app.set({ error: t("chat.err.upload", { name: file.name, error: humanError(e) }) });
@@ -1851,8 +1945,9 @@ async function buildAttachment(roomId: string, file: File, caption: string): Pro
 }
 
 /**
- * Send what was composed: text and attachments together. One file with text
- * goes as one message with a caption; several files go after the text.
+ * Send what was composed: text and attachments together, as one message: the
+ * text is the caption of the first file, and several files go as an album
+ * (see ALBUM), shown here as one message.
  */
 export async function sendMessage(text: string, files: File[]): Promise<void> {
   const state = app.get();
@@ -1867,20 +1962,13 @@ export async function sendMessage(text: string, files: File[]): Promise<void> {
     return;
   }
   typingNow(false);
-  let reply = state.replyTo;
+  const reply = state.replyTo;
   app.set({ replyTo: null });
 
-  const caption = files.length === 1 ? text.trim() : "";
-  if (text.trim() && !caption) {
-    try {
-      await msg.sendText(client, roomId, text, reply, mentionResolver(roomId));
-    } catch (e) {
-      app.set({ error: humanError(e) });
-    }
-    reply = null;
-  }
+  const caption = text.trim();
+  const album = files.length > 1 ? Math.random().toString(36).slice(2, 12).padEnd(8, "0") : "";
   for (const [i, file] of files.entries()) {
-    await sendAttachment(roomId, file, i === 0 ? caption : "", i === 0 ? reply : null);
+    await sendAttachment(roomId, file, i === 0 ? caption : "", i === 0 ? reply : null, album);
   }
 }
 
@@ -1995,8 +2083,11 @@ export function cancelCompose(): void {
 export async function deleteMessage(id: string): Promise<void> {
   const roomId = app.get().activeChannel;
   if (!client || !roomId) return;
+  // an album goes as a whole
+  const parts = app.get().messages.find((m) => m.id === id)?.album ?? [];
   try {
     await msg.remove(client, roomId, id);
+    for (const p of parts) await msg.remove(client, roomId, p.id);
   } catch (e) {
     app.set({ error: humanError(e) });
   }
@@ -4163,6 +4254,12 @@ function notify(event: MatrixEvent, room: Room): void {
   if (notified.has(id)) return;
   notified.add(id);
   if (notified.size > 500) notified.clear();
+  // the files of an album make one message: one notification
+  const album = albumOf(event.getContent());
+  if (album) {
+    if (notified.has(album)) return;
+    notified.add(album);
+  }
   const sender = event.getSender() ?? "";
   if (sender === client?.getUserId()) return;
   if (event.getTs() < Date.now() - 30_000) return;

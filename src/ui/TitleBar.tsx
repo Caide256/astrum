@@ -54,14 +54,33 @@ function UpdateButton() {
   );
 }
 
+/**
+ * A picture of the page is in full screen. The shell reports the window's
+ * full screen late or not at all for it, and a title bar left behind under
+ * the picture still takes the mouse: its dragging area belongs to the
+ * window, not to the page, whatever lies over it. The buttons of a stream in
+ * full screen, in the top right corner, then vanished under the cursor.
+ */
+function usePageFullscreen(): boolean {
+  const [full, setFull] = useState(() => !!document.fullscreenElement);
+  useEffect(() => {
+    const on = () => setFull(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  return full;
+}
+
 export function TitleBar() {
   const win = useWindowState();
+  const pageFull = usePageFullscreen();
+  const hidden = win.fullscreen || pageFull;
 
   useEffect(() => {
-    document.documentElement.classList.toggle("own-frame", win.frame && !win.fullscreen);
-  }, [win.frame, win.fullscreen]);
+    document.documentElement.classList.toggle("own-frame", win.frame && !hidden);
+  }, [win.frame, hidden]);
 
-  if (!win.frame || win.fullscreen) return null;
+  if (!win.frame || hidden) return null;
 
   return (
     <header className={`titlebar ${win.focused ? "" : "blurred"}`}>

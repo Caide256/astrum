@@ -1,6 +1,6 @@
 {
   "name": "matrix-voice-client",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "license": "GPL-3.0-only",
   "description": "Discord-like desktop client for Matrix: voice, screen sharing and chats",
   "private": true,
@@ -20,13 +20,13 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "electron": "^44.4.4",
+    "electron": "^44.10.2",
     "electron-builder": "^26.15.3",
     "livekit-client": "^2.22.3",
     "matrix-js-sdk": "^42.4.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.0"
+    "vite": "^8.3.7"
   }
 }

@@ -73,6 +73,8 @@ export type MlWatch = {
 export type MlState = {
   hosts: MlHost[];
   quality: MlQuality;
+  /** Where the sound of Sunshine streams plays: an output device, "" for the one of the call. */
+  sink: string;
   /** The streams being watched, by the streamer's identity in the call. */
   watches: Record<string, MlWatch>;
 };
@@ -89,7 +91,7 @@ export const ML_HEIGHTS = [0, 720, 1080, 1440, 2160];
 export const ML_FPS = [30, 60, 120];
 export const ML_CODECS: MlCodec[] = ["h264", "hevc", "av1"];
 
-function load(): { hosts: MlHost[]; quality: MlQuality } {
+function load(): { hosts: MlHost[]; quality: MlQuality; sink: string } {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as { hosts?: Partial<MlHost>[]; quality?: Partial<MlQuality> } | null;
     const hosts = (Array.isArray(raw?.hosts) ? raw.hosts : [])
@@ -98,6 +100,7 @@ function load(): { hosts: MlHost[]; quality: MlQuality } {
     const q = raw?.quality ?? {};
     return {
       hosts,
+      sink: typeof (raw as { sink?: unknown } | null)?.sink === "string" ? String((raw as { sink: string }).sink).slice(0, 200) : "",
       quality: {
         height: ML_HEIGHTS.includes(Number(q.height)) ? Number(q.height) : DEFAULT_QUALITY.height,
         fps: ML_FPS.includes(Number(q.fps)) ? Number(q.fps) : DEFAULT_QUALITY.fps,
@@ -106,7 +109,7 @@ function load(): { hosts: MlHost[]; quality: MlQuality } {
       },
     };
   } catch {
-    return { hosts: [], quality: DEFAULT_QUALITY };
+    return { hosts: [], quality: DEFAULT_QUALITY, sink: "" };
   }
 }
 
@@ -115,7 +118,7 @@ export const ml = createStore<MlState>({ ...load(), watches: {} });
 function save(): void {
   const s = ml.get();
   try {
-    localStorage.setItem(KEY, JSON.stringify({ hosts: s.hosts, quality: s.quality }));
+    localStorage.setItem(KEY, JSON.stringify({ hosts: s.hosts, quality: s.quality, sink: s.sink }));
   } catch {
     // kept until restart
   }
@@ -127,6 +130,17 @@ export const hasMoonlight = !!bridge;
 export function setQuality(patch: Partial<MlQuality>): void {
   ml.set({ quality: { ...ml.get().quality, ...patch } });
   save();
+}
+
+/** The output device for the sound of Sunshine streams: "" plays it where the call plays. Streams being watched move at once. */
+export function setStreamSink(sink: string): void {
+  ml.set({ sink });
+  save();
+}
+
+/** The device the sound of Sunshine streams plays on now. */
+function streamSink(): string {
+  return ml.get().sink || voice.getState().settings.spkId;
 }
 
 /**
@@ -258,6 +272,8 @@ class Session {
   private fpsCount = 0;
   private fpsTimer = 0;
   private player: PcmPlayer | null = null;
+  /** The output device the player plays on. */
+  private sink = "";
   /** The port the stream's sound comes on, until the player takes it. */
   private pcmPort: MessagePort | null = null;
   private offVoice: (() => void) | null = null;
@@ -367,7 +383,16 @@ class Session {
     this.host = `${this.key}@${path.local}:${info.port}`;
     rememberHost({ key: this.key, userId: this.userId, uid: info.uid, at: Date.now() });
 
-    this.offVoice = voice.subscribe(() => this.applyGain());
+    const follow = () => {
+      this.applyGain();
+      this.applySink();
+    };
+    const offVoice = voice.subscribe(follow);
+    const offMl = ml.subscribe(follow);
+    this.offVoice = () => {
+      offVoice();
+      offMl();
+    };
     this.fpsTimer = window.setInterval(() => {
       this.set({ fps: this.fpsCount });
       this.fpsCount = 0;
@@ -627,6 +652,15 @@ class Session {
     this.player.setGain(off ? 0 : voice.streamVolume(this.userId) / 100);
   }
 
+  /** The output device follows the choice for streams, or the call's when there is none. */
+  private applySink(): void {
+    if (!this.player) return;
+    const sink = streamSink();
+    if (sink === this.sink) return;
+    this.sink = sink;
+    this.player.setSink(sink);
+  }
+
   /**
    * The port of the stream's sound: 5 ms frames of PCM through the tunnel,
    * numbered, straight from the main process into the player's worklet,
@@ -646,13 +680,16 @@ class Session {
   }
 
   private async openSound(): Promise<void> {
-    const p = await openPcmPlayer(voice.getState().settings.spkId).catch(() => null);
+    const sink = streamSink();
+    const p = await openPcmPlayer(sink).catch(() => null);
     if (!p || !this.alive || this.player) {
       void p?.close();
       return;
     }
     this.player = p;
+    this.sink = sink;
     this.applyGain();
+    this.applySink();
     p.onStats((st) => {
       // into the stream log when something went wrong: dropouts, lost frames, cuts after a stall
       if (st.dropouts || st.lost || st.cuts) {

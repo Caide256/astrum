@@ -237,6 +237,7 @@ export function sunshineBridge() {
     netCheck: b.netCheck,
     peer: b.sunPeer ?? (async () => ({ ok: false, error: "no-shell" })),
     drop: b.sunDrop ?? (async () => undefined),
+    audio: b.sunAudio ?? (async () => undefined),
     prewarm: b.sunPrewarm ?? (async () => undefined),
   };
 }
@@ -288,6 +289,7 @@ type Bridge = {
     cands: string[],
   ) => Promise<{ ok: boolean; error?: string; sid?: number; key?: string; nat?: string; cands?: string[] }>;
   sunDrop?: (id: string) => Promise<void>;
+  sunAudio?: (on: boolean) => Promise<void>;
   sunPrewarm?: (settings: SunStartSettings) => Promise<void>;
   streamLog?: (text: string) => Promise<void>;
   appLog?: (text: string) => Promise<void>;

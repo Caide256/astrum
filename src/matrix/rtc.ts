@@ -144,7 +144,7 @@ export function pickTemplate(list: Membership[], me: string): Membership | null 
 }
 
 /** When a participant joined: the oldest one picks the media server. */
-function joinedAt(m: Membership): number {
+export function joinedAt(m: Membership): number {
   const own = m.content.created_ts;
   if (typeof own === "number") return own;
   const first = Array.isArray(m.content.memberships) ? m.content.memberships[0]?.created_ts : undefined;
@@ -154,11 +154,12 @@ function joinedAt(m: Membership): number {
 /**
  * Media servers to try, best first. Those already in the call decide, the
  * oldest first, as Element does ("oldest_membership"): one call has to be on
- * one server. An empty call goes to the own homeserver's media server, as in
- * Element; a membership left behind long ago no longer decides it.
+ * one server. An empty call goes to the media server of the room's
+ * homeserver (the own one when the room is on it); a membership left behind
+ * long ago no longer decides it.
  *
- * The rest are backups for a server that does not answer: the one of the
- * room's homeserver, ones that worked here before, ones the other channels of
+ * The rest are backups for a server that does not answer: the own
+ * homeserver's, ones that worked here before, ones the other channels of
  * the server use, and ones named by memberships long gone.
  */
 export function focusCandidates(
@@ -176,8 +177,11 @@ export function focusCandidates(
   };
   const live = list.filter((m) => !m.expired).sort((a, b) => joinedAt(a) - joinedAt(b));
   for (const m of live) add(focusOf(m), deepFind(m.content, "livekit_alias"), "call");
-  add(more.own, "", "own");
+  // the room's homeserver first: everyone who comes to an empty call picks the
+  // same server then, whatever homeserver they come from. With the own one
+  // first, two people of two homeservers joining at once sat in two calls
   add(more.roomServer, "", "room server");
+  add(more.own, "", "own");
   for (const url of more.worked) add(url, "", "worked before");
   for (const url of more.nearby) add(url, "", "server channels");
   for (const m of list.filter((m) => m.expired)) add(focusOf(m), deepFind(m.content, "livekit_alias"), "old call");

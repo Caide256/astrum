@@ -116,6 +116,11 @@ export const hasSunshine = !!bridge;
 export function setSunSettings(patch: Partial<SunSettings>): void {
   const settings = { ...sun.get().settings, ...patch };
   sun.set({ settings });
+  // the sound switches at once, during a stream too
+  if (patch.audio !== undefined && sun.get().live) {
+    if (!patch.audio) sun.set({ noSound: false });
+    void bridge?.audio(patch.audio);
+  }
   try {
     localStorage.setItem(KEY, JSON.stringify(settings));
   } catch {
