@@ -174,23 +174,30 @@ function QualitySection() {
 }
 
 /** The output device for the sound of Sunshine streams. */
-function StreamSinkField() {
+function StreamSinkSelect() {
   const sink = useStore(ml, (s) => s.sink);
+  const error = useStore(ml, (s) => s.sinkError);
   const speakers = useSyncExternalStore(voice.subscribe, () => voice.getState().devices.speakers);
   useEffect(() => {
     if (!voice.getState().devices.speakers.length) void voice.refreshDevices();
   }, []);
   return (
-    <div className="field">
-      <label>{t("ml.sink")}</label>
-      <select value={sink} onChange={(e) => setStreamSink(e.target.value)}>
-        <option value="">{t("ml.sink.call")}</option>
+      <select aria-label={t("ml.sink")} title={error ? t("voice.err.output", { error }) : t("ml.sink.hint")} value={sink} onChange={(e) => setStreamSink(e.target.value)}>
+        <option value="">{error ? "⚠ " : ""}{t("ml.sink.call")}</option>
         {speakers.map((d) => (
           <option key={d.id} value={d.id}>
             {d.label}
           </option>
         ))}
       </select>
+  );
+}
+
+function StreamSinkField() {
+  return (
+    <div className="field">
+      <label>{t("ml.sink")}</label>
+      <StreamSinkSelect />
       <span className="state">{t("ml.sink.hint")}</span>
     </div>
   );
@@ -322,8 +329,9 @@ export function SunSourceFields() {
   const noSound = useStore(sun, (s) => s.noSound);
   const live = useStore(sun, (s) => s.live);
   useEffect(() => {
-    if (!devices) void loadDevices();
-  }, [devices]);
+    void loadDevices();
+  }, []);
+  const missing = settings.audioSource && !devices?.outputs.some((d) => d.id === settings.audioSource);
   return (
     <>
       <div className="field">
@@ -343,8 +351,23 @@ export function SunSourceFields() {
         checked={settings.audio}
         onChange={(audio) => setSunSettings({ audio })}
         title={t("sun.audio")}
-        hint={live ? `${t("sun.audio.hint")}. ${t("sun.audio.live")}` : t("sun.audio.hint")}
+        hint={live ? t("sun.audio.live") : undefined}
       />
+      <div className="field">
+        <label htmlFor="sun-audio-source">{t("sun.source")}</label>
+        <div className="with-button">
+          <select id="sun-audio-source" value={settings.audioSource}
+            onChange={(e) => setSunSettings({ audioSource: e.target.value })}>
+            <option value="">{t("sun.source.mix")}</option>
+            {missing && <option disabled value={settings.audioSource}>{t("sun.source.missing")}</option>}
+            {devices?.outputs.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+          <button type="button" className="ghost" title={t("audio.refreshDevices")} onClick={() => void loadDevices()}>
+            <IconRefresh />
+          </button>
+        </div>
+        <span className="state">{settings.audioSource ? t("sun.source.warning") : t("sun.audio.hint")}</span>
+      </div>
       {noSound && <div className="note warn">{t("sun.audio.failed")}</div>}
       <Toggle checked={settings.fixedFps} onChange={(fixedFps) => setSunSettings({ fixedFps })} title={t("sun.fixedFps")} hint={t("sun.fixedFps.hint")} />
     </>
@@ -479,7 +502,6 @@ function SunshineSection() {
   useEffect(() => {
     void checkNet();
     void refreshStatus();
-    void loadDevices();
     if (sun.get().live) void refreshClients();
   }, []);
   if (!hasSunshine) return null;

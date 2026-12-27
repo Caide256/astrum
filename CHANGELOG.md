@@ -5,6 +5,34 @@ GitHub uses the same two sections, and the app shows the one of its language in
 the update window. Mentions like `@everyone` always go in backticks: GitHub takes
 a bare mention for a GitHub user and lists that user as a contributor of the release.
 
+## 0.9.14
+
+<details>
+<summary>English</summary>
+
+- Sunshine hosts can pick the Windows playback device to capture and switch it during a stream. The player in a separate window has volume and mute controls.
+- Sunshine audio playback now reorders late packets and smooths short gaps in the audio stream.
+- Screen sharing keeps the exit control visible in fullscreen. Encoder diagnostics distinguish missing WebRTC statistics from software encoding.
+- More channels shows membership counts and switches for text and voice channels. Administrators keep the Create channel action.
+- Fixed the missing dismiss button on the return-to-call notification and overlapping tiles during outgoing calls.
+- Select, paste or drop multiple images into one draft and remove individual images before sending. Astrum groups the resulting Matrix events into a single message.
+- Windows Portable extracts files into a separate directory for each launch.
+
+</details>
+
+<details>
+<summary>Русский</summary>
+
+- Ведущий может выбрать устройство вывода Windows для захвата звука в Sunshine и переключить его во время трансляции. В отдельном окне появились регулировка громкости и отключение звука.
+- При воспроизведении звука Sunshine клиент восстанавливает порядок опоздавших пакетов и сглаживает короткие пропуски.
+- В полноэкранном режиме остаётся видна кнопка выхода. Если WebRTC не сообщает тип кодировщика, индикатор больше не показывает, что видео кодирует процессор.
+- В разделе «Ещё каналы» видны счётчики и переключатели участия в текстовых и голосовых каналах. У администраторов остаётся кнопка «Создать канал».
+- Вернули крестик в уведомление о возврате в звонок. При исходящем вызове карточки участников больше не перекрывают друг друга.
+- В один черновик можно добавить несколько изображений через выбор файлов, вставку или перетаскивание. Лишние изображения можно убрать до отправки. Astrum объединяет отдельные события Matrix в одно сообщение.
+- При каждом запуске Windows Portable распаковывает файлы в отдельную папку.
+
+</details>
+
 ## 0.9.13
 
 <details>

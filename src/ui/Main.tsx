@@ -17,6 +17,9 @@ import {
   acceptInvite,
   access,
   addChannel,
+  serverAdmin,
+  showChannel,
+  hideChannel,
   addServer,
   app,
   askNotifyPermission,
@@ -95,7 +98,8 @@ import { fmtDateTime, fmtMsgTime, fmtTime, t, tn } from "../i18n/index.ts";
 import { encryptedMediaUrl } from "../media.ts";
 import type { UserHit } from "../matrix/people.ts";
 import { arrangeServers, hasOwnOrder, idsHidden, isMuted, setChannelOrder, setMuted, setServerOrder, useChannelOrders, useMutes, useServerOrder } from "../prefs.ts";
-import type { Channel, Server } from "../matrix/servers.ts";
+import { createPortal } from "react-dom";
+import type { BrowseChannel, Channel, Server } from "../matrix/servers.ts";
 import { useStore } from "../store.ts";
 import { voice, type NetSample, type NetStats, type VoiceMember } from "../voice/voice.ts";
 import { Avatar, initials } from "./Avatar.tsx";
@@ -639,6 +643,24 @@ function ColumnGrip() {
   );
 }
 
+function useChannelDirectory(server: Server | undefined) {
+  const [rooms, setRooms] = useState<BrowseChannel[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [revision, refresh] = useState(0);
+  const id = server?.spaceId;
+  useEffect(() => {
+    let current = true;
+    setRooms(null);
+    setFailed(false);
+    if (id) void serverAdmin.browse(id, true).then(
+      (list) => { if (current) setRooms(list); },
+      () => { if (current) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [id, server?.childRevision, revision]);
+  return { rooms, failed, reload: () => refresh((n) => n + 1) };
+}
+
 function ChannelList() {
   const view = useStore(app, (s) => s.view);
   const servers = useStore(app, (s) => s.servers);
@@ -716,6 +738,42 @@ function ChannelList() {
   }, []);
 
   const can = access(server?.spaceId ?? null);
+  const directory = view === "server" && !can.channels ? server : undefined;
+  const { rooms, failed, reload } = useChannelDirectory(directory);
+  const [picker, setPicker] = useState<"voice" | "text" | null>(null);
+  const [joining, setJoining] = useState("");
+  const [pickerError, setPickerError] = useState("");
+  useLayoutEffect(() => setPicker(null), [directory?.spaceId]);
+  const closePicker = () => setPicker(null);
+  useEscape(!!picker, closePicker);
+  const joined = new Set(directory?.channels.filter((c) => c.joined).map((c) => c.roomId));
+  const available = (kind: "text" | "voice") =>
+    rooms?.filter((c) => c.kind === kind && (c.joinable || joined.has(c.roomId))) ?? [];
+  const more = (kind: "text" | "voice") => {
+    const n = directory?.channels.filter((c) => c.kind === kind && c.joined).length ?? 0;
+    return (
+      <button className="channel" onClick={() => { setPickerError(""); setPicker(kind); reload(); }}>
+        <span className="sigil"><IconPlus /></span>
+        <span className="ellipsis">{t("channels.more")}</span>
+        {rooms && <small className="channel-ratio">{t("channels.ratio", { n, total: n + available(kind).filter((c) => !joined.has(c.roomId)).length })}</small>}
+      </button>
+    );
+  };
+  const toggleMembership = async (c: BrowseChannel, on: boolean) => {
+    if (joining || on === joined.has(c.roomId) || (on && !c.joinable)) return;
+    setJoining(c.roomId);
+    setPickerError("");
+    try {
+      const ok = on ? await showChannel(c) : await hideChannel(c.roomId);
+      if (!ok) setPickerError(app.get().error || t("channels.toggleError"));
+      // A private room may need a new invitation after leaving.
+      if (ok && !on && directory?.channels.some((x) => x.roomId === c.roomId && x.hidden)) reload();
+    } catch (error) {
+      setPickerError(String(error));
+    } finally {
+      setJoining("");
+    }
+  };
   void tick;
 
   // in the own call the connected people are known exactly; the room state may lag or hold ghosts.
@@ -850,18 +908,48 @@ function ChannelList() {
         <div className="channel-scroll" key={activeServer ?? "loose"}>
           <div className="group-title">{t("channels.text")}</div>
           {textChannels.map(row)}
-          {server && can.channels && addButton("text")}
+          {server && (can.channels ? addButton("text") : more("text"))}
 
           {server && (
             <>
               <div className="group-title">{t("channels.voice")}</div>
               {voiceChannels.map(row)}
-              {can.channels && addButton("voice")}
+              {can.channels ? addButton("voice") : more("voice")}
             </>
           )}
         </div>
       )}
 
+      {directory && picker && createPortal(
+        <div className="modal-back" onClick={closePicker}>
+          <div className="modal channel-picker" role="dialog" aria-modal="true" aria-labelledby="picker-title" onClick={(e) => e.stopPropagation()}>
+            <h2 id="picker-title">{t(picker === "voice" ? "channels.voice" : "channels.text")}</h2>
+            <p className="sub">{directory.name} · {t("channels.toggleInfo")}</p>
+            {pickerError && <p role="alert" className="error">{pickerError}</p>}
+            {failed ? <p>{t("channels.loadFailed")}</p> : !rooms ? <p>{t("channels.pick.loading")}</p> :
+              !available(picker).length ? <p>{t("channels.empty")}</p> :
+              available(picker).map((c) => {
+                const on = joined.has(c.roomId);
+                const busy = joining === c.roomId;
+                return (
+                  <div key={c.roomId} className="admin-row" aria-busy={busy}>
+                    {picker === "voice" ? <IconSpeaker /> : <IconHash />}
+                    <span className="grow ellipsis" title={c.name}>{c.name}</span>
+                    {busy && <span>…</span>}
+                    <label className={`switch ${on ? "on" : ""} ${busy ? "busy" : ""}`} title={t(on ? "channels.hide" : "channels.show")}>
+                      <input type="checkbox" role="switch" aria-label={c.name} checked={on} disabled={!!joining}
+                        onChange={(e) => void toggleMembership(c, e.target.checked)} />
+                      <i />
+                    </label>
+                  </div>
+                );
+              })}
+            <div className="row">
+              <button className="ghost" disabled={!!joining} onClick={reload}>{t("common.refresh")}</button>
+              <button autoFocus onClick={closePicker}>{t("common.close")}</button>
+            </div>
+          </div>
+        </div>, document.body)}
       <VoiceDock />
       <ColumnGrip />
     </section>
@@ -1011,9 +1099,9 @@ function Chart({ samples, pick, floor, unit, danger }: { samples: NetSample[]; p
   );
 }
 
-function codecLine(c: { codec: string; engine: string; gpu: boolean; width: number; height: number; fps: number } | null): string {
+function codecLine(c: { codec: string; engine: string; gpu: boolean | null; width: number; height: number; fps: number } | null): string {
   if (!c) return "";
-  const where = c.gpu ? t("net.gpu") : t("net.cpu");
+  const where = c.gpu === null ? t("net.codecUnknown") : c.gpu ? t("net.gpu") : t("net.cpu");
   const size = c.width && c.height ? ` · ${c.width}×${c.height}` : "";
   const fps = c.fps ? ` · ${t("net.fps", { n: c.fps })}` : "";
   return `${c.codec || "?"} · ${where}${c.engine ? ` (${c.engine})` : ""}${size}${fps}`;
@@ -2561,7 +2649,7 @@ function RejoinBar() {
       <button className="small rejoin-join" onClick={acceptRejoin}>
         {t("rejoin.join")}
       </button>
-      <button className="ghost icon tiny" title={t("common.close")} onClick={dismissRejoin}>
+      <button className="ghost icon rejoin-close" aria-label={t("common.close")} title={t("common.close")} onClick={dismissRejoin}>
         <IconClose />
       </button>
     </div>

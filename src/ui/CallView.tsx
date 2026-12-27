@@ -13,8 +13,10 @@ import {
   screenButton,
   toggleCallChat,
   toggleCamera,
+  toggleShareAudio,
   plainInCall,
 } from "../app.ts";
+import { hasAppAudio } from "../desktop.ts";
 import { useViewPrefs } from "../prefs.ts";
 import { t, tn } from "../i18n/index.ts";
 import { useStore } from "../store.ts";
@@ -24,6 +26,8 @@ import { BannerPicture, EmojiDeco, useBannerStyle } from "./Banner.tsx";
 import { Chat } from "./Main.tsx";
 import { useLinger } from "./controls.tsx";
 import { closePopout, popOut, usePoppedOut } from "./popout.ts";
+import { usePageFullscreen } from "./TitleBar.tsx";
+import { sun, setSunSettings } from "../sunshine.ts";
 import { SunWatchStatus, useSunWatchInfo } from "./Moonlight.tsx";
 import { ml } from "../moonlight.ts";
 import { SoundboardButton } from "./Soundboard.tsx";
@@ -35,6 +39,7 @@ import {
   IconChevron,
   IconClose,
   IconEye,
+  IconExitFull,
   IconFullscreen,
   IconHangup,
   IconHeadset,
@@ -107,15 +112,19 @@ function toggleFullscreen(el: Element | null | undefined): void {
 
 function VideoTools({ video, title, windowed, children }: { video: VoiceVideo; title: string; windowed?: boolean; children?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
+  const full = usePageFullscreen();
   return (
     <div className="tile-tools" ref={box} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       {children}
-      <button className="icon" title={windowed ? t("share.toWindow") : t("share.popout")} onClick={() => popOut(video.key, video.track, title)}>
+      <button className="icon" title={windowed ? t("share.toWindow") : t("share.popout")} onClick={() => {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+        popOut(video.key, video.track, title);
+      }}>
         <IconPopout />
       </button>
       {!windowed && (
-        <button className="icon" title={t("call.fullscreen")} onClick={() => toggleFullscreen(box.current?.closest(".ctile"))}>
-          <IconFullscreen />
+        <button className="icon" title={full ? t("call.exitFull") : t("call.fullscreen")} onClick={() => toggleFullscreen(box.current?.closest(".ctile"))}>
+          {full ? <IconExitFull /> : <IconFullscreen />}
         </button>
       )}
     </div>
@@ -140,8 +149,14 @@ function InWindow({ videoKey }: { videoKey: string }) {
 
 function StreamTools({ stream, video, windowed }: { stream: VoiceStream; video: VoiceVideo; windowed?: boolean }) {
   const who = displayName(stream.userId);
+  const share = useSyncExternalStore(voice.subscribe, () => voice.getState().share);
   return (
     <VideoTools video={video} title={t("share.windowTitle", { who })} windowed={windowed}>
+      {stream.local && hasAppAudio && share?.sourceId && (
+        <button className={share.audio ? "icon" : "icon off"} title={t("share.audio")} aria-pressed={share.audio} onClick={() => void toggleShareAudio()}>
+          {share.audio ? <IconVolume /> : <IconVolumeOff />}
+        </button>
+      )}
       {!stream.local && stream.hasAudio && (
         <>
           <button
@@ -198,6 +213,7 @@ function TileView({
   const box = useRef<HTMLDivElement>(null);
   // the banner the person chose: sent by their app in the call, or read from their server membership
   const person = tile.kind === "member" ? tile.member : null;
+  const broadcastingAudio = useStore(sun, (s) => s.settings.audio);
   const sunInfo = useSunWatchInfo(tile.kind === "stream" ? tile.stream.identity : "");
   const sunWatch = useStore(ml, (s) => (tile.kind === "stream" ? s.watches[tile.stream.identity] : undefined));
   const popped = usePoppedOut();
@@ -259,6 +275,10 @@ function TileView({
           <Avatar mxc={avatarMxc(stream.userId, roomId)} name={who} size={56} />
           <span className="state">{t("sun.ownTile")}</span>
           <div className="ctile-actions">
+            <button className="round-btn" aria-pressed={broadcastingAudio} title={t("share.audio")}
+              onClick={(e) => { e.stopPropagation(); setSunSettings({ audio: !broadcastingAudio }); }}>
+              {broadcastingAudio ? <IconVolume /> : <IconVolumeOff />}
+            </button>
             <button className="round-btn" title={t("share.settings")} onClick={(e) => (e.stopPropagation(), openShareSettings())}>
               <IconGear size={18} />
             </button>
@@ -416,6 +436,7 @@ export function CallView() {
   const voiceChannel = useStore(app, (s) => s.voiceChannel);
   const servers = useStore(app, (s) => s.servers);
   const directs = useStore(app, (s) => s.directs);
+  const calling = useStore(app, (s) => !!s.calling && s.calling.roomId === s.voiceChannel);
   const requested = useStore(app, (s) => s.callFocus);
   const chatOpen = useStore(app, (s) => s.callChat);
   const chatPanel = useLinger(chatOpen, 220);
@@ -504,8 +525,7 @@ export function CallView() {
           </button>
         </header>
         <div className="call-stage" ref={stageRef}>
-          {size.w > 0 && stage}
-          <CallingBanner />
+          {calling ? <CallingBanner /> : size.w > 0 && stage}
         </div>
         <Controls />
       </section>

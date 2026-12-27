@@ -12,8 +12,8 @@
  * Frames come one of two ways: chunks of plain PCM posted to the node (this
  * computer's own sound), or numbered frames, [sequence u32 BE][PCM], on a
  * port handed to the node (a stream's sound, straight from the main process,
- * past the page's busy thread). A lost numbered frame is covered by the one
- * before it, fading; a frame of the number alone is 5 ms of silence (the
+ * past the page's busy thread). A lost numbered frame is bridged using
+ * the audio on both sides; a frame of the number alone is 5 ms of silence (the
  * streamer sends those while nothing plays, so pauses are not dropouts).
  *
  * Every ten seconds the port of the node gets what happened meanwhile, for
@@ -50,6 +50,8 @@ class PcmFeed extends AudioWorkletProcessor {
     this.lastR = 0;
     this.lastSeq = -1;
     this.lastFrame = null;
+    this.bridge = new Int16Array(SILENT.length);
+    this.fadeL = this.fadeR = 0;
     this.stats = { dropouts: 0, lost: 0, cuts: 0, frames: 0 };
     this.statsAt = currentTime;
 
@@ -65,19 +67,64 @@ class PcmFeed extends AudioWorkletProcessor {
 
   /** A numbered frame: one seen before is dropped, a gap of a few is covered. */
   frame(data) {
-    if (!(data instanceof ArrayBuffer) || data.byteLength < 4) return;
+    if (!(data instanceof ArrayBuffer) || (data.byteLength !== 4 && data.byteLength !== 964)) return;
     const seq = new DataView(data).getUint32(0, false);
-    if (this.lastSeq >= 0 && seq <= this.lastSeq && this.lastSeq - seq < 1000000) return;
-    const pcm = data.byteLength < 8 ? SILENT : new Int16Array(data, 4, (data.byteLength - 4) >> 1);
-    const gap = this.lastSeq >= 0 ? seq - this.lastSeq - 1 : 0;
+    const delta = this.lastSeq < 0 ? 1 : (seq - this.lastSeq) >>> 0;
+    if (!delta || delta >= 0x80000000) return;
+    const pcm = data.byteLength === 4 ? SILENT : new Int16Array(data, 4);
+    const gap = delta - 1;
     this.stats.frames += 1;
     if (gap > 0) this.stats.lost += Math.min(gap, 1000);
-    if (gap > 0 && gap <= 8 && this.lastFrame) {
-      for (let i = 0; i < gap; i += 1) this.chunk(this.lastFrame, 0.5 ** (i + 1));
+    if (this.lastFrame) {
+      // Mirror the neighbouring samples so both edges meet without a step.
+      // For longer gaps fade to silence, bounding work even after a long stall.
+      if (gap) {
+        const count = Math.min(gap, 8);
+        for (let i = 0; i < count; i++) {
+          if (i === 0 || i === count - 1) {
+            this.join(i === 0 ? this.lastFrame : SILENT, i === count - 1 ? pcm : SILENT);
+            this.chunk(this.bridge, 1);
+          } else this.chunk(SILENT, 1);
+        }
+      } else if ((pcm === SILENT) !== (this.lastFrame === SILENT)) {
+        // The sender can mute or unmute at any point in a waveform.
+        if (pcm === SILENT) this.fadeTail();
+        else {
+          this.bridge.set(pcm);
+          for (let i = 0; i < FADE_SAMPLES; i++) {
+            this.bridge[2 * i] *= i / FADE_SAMPLES;
+            this.bridge[2 * i + 1] *= i / FADE_SAMPLES;
+          }
+          this.chunk(this.bridge, 1);
+          this.lastSeq = seq;
+          this.lastFrame = pcm;
+          return;
+        }
+      }
     }
     this.lastSeq = seq;
     this.lastFrame = pcm;
     this.chunk(pcm, 1);
+  }
+
+  join(before, after) {
+    for (let i = 0; i < 240; i++) {
+      const t = i / 239;
+      const weight = t * t * (3 - 2 * t);
+      const j = (239 - i) * 2;
+      for (let c = 0; c < 2; c++) {
+        this.bridge[2 * i + c] = before[j + c] * (1 - weight) + after[j + c] * weight;
+      }
+    }
+  }
+
+  fadeTail() {
+    const n = Math.min(this.available(), FADE_SAMPLES);
+    for (let i = 0; i < n; i++) {
+      const at = (this.write + this.size - 1 - i) % this.size;
+      this.left[at] *= i / n;
+      this.right[at] *= i / n;
+    }
   }
 
   chunk(pcm, gain) {
@@ -91,6 +138,8 @@ class PcmFeed extends AudioWorkletProcessor {
       this.read = (this.write - Math.round(this.target) + this.size) % this.size;
       this.fill = this.target;
       this.fadeIn = FADE_SAMPLES;
+      this.fadeL = this.lastL;
+      this.fadeR = this.lastR;
       this.stats.cuts += 1;
     }
   }
@@ -125,6 +174,8 @@ class PcmFeed extends AudioWorkletProcessor {
       this.primed = true;
       this.fill = this.target;
       this.fadeIn = FADE_SAMPLES;
+      this.fadeL = this.lastL;
+      this.fadeR = this.lastR;
     }
 
     // hold the reserve at its target: a little faster when there is more, a little slower when less
@@ -149,8 +200,8 @@ class PcmFeed extends AudioWorkletProcessor {
       let vr = this.right[at] + (this.right[next] - this.right[at]) * frac;
       if (this.fadeIn > 0) {
         const g = 1 - this.fadeIn / FADE_SAMPLES;
-        vl *= g;
-        vr *= g;
+        vl = this.fadeL * (1 - g) + vl * g;
+        vr = this.fadeR * (1 - g) + vr * g;
         this.fadeIn -= 1;
       }
       l[i] = vl;

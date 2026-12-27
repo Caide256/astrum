@@ -181,7 +181,8 @@ export type SunStatus = {
 
 export type SunStartSettings = {
   output: string;
-  /** The computer's sound, without the app's own, goes to viewers. */
+  /** Empty selects process loopback excluding Astrum. Otherwise a Windows render endpoint. */
+  audioSource: string;
   audio: boolean;
   encoder: "" | "nvenc" | "amdvce" | "quicksync" | "software";
   maxKbps: number;
@@ -228,7 +229,7 @@ export function sunshineBridge() {
     install: b.sunInstall ?? (async () => ({ ok: false, error: "no-shell" })),
     start: b.sunStart,
     stop: b.sunStop,
-    devices: b.sunDevices ?? (async () => ({ displays: [] })),
+    devices: b.sunDevices ?? (async () => ({ displays: [], outputs: [] })),
     approve: b.sunApprove ?? (async () => ({ ok: false })),
     deny: b.sunDeny ?? (async () => ({ ok: false })),
     clients: b.sunClients ?? (async () => null),
@@ -281,7 +282,7 @@ type Bridge = {
   sunInstall?: () => Promise<{ ok: boolean; error?: string }>;
   sunStart?: (settings: SunStartSettings) => Promise<SunStarted>;
   sunStop?: () => Promise<void>;
-  sunDevices?: () => Promise<{ displays: SunDisplay[] }>;
+  sunDevices?: () => Promise<{ displays: SunDisplay[]; outputs: {id: string; name: string}[] }>;
   sunPeer?: (
     id: string,
     key: string,
@@ -289,7 +290,7 @@ type Bridge = {
     cands: string[],
   ) => Promise<{ ok: boolean; error?: string; sid?: number; key?: string; nat?: string; cands?: string[] }>;
   sunDrop?: (id: string) => Promise<void>;
-  sunAudio?: (on: boolean) => Promise<void>;
+  sunAudio?: (on: boolean, source: string) => Promise<void>;
   sunPrewarm?: (settings: SunStartSettings) => Promise<void>;
   streamLog?: (text: string) => Promise<void>;
   appLog?: (text: string) => Promise<void>;

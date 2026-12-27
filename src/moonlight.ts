@@ -75,6 +75,7 @@ export type MlState = {
   quality: MlQuality;
   /** Where the sound of Sunshine streams plays: an output device, "" for the one of the call. */
   sink: string;
+  sinkError: string;
   /** The streams being watched, by the streamer's identity in the call. */
   watches: Record<string, MlWatch>;
 };
@@ -113,7 +114,7 @@ function load(): { hosts: MlHost[]; quality: MlQuality; sink: string } {
   }
 }
 
-export const ml = createStore<MlState>({ ...load(), watches: {} });
+export const ml = createStore<MlState>({ ...load(), watches: {}, sinkError: "" });
 
 function save(): void {
   const s = ml.get();
@@ -134,7 +135,7 @@ export function setQuality(patch: Partial<MlQuality>): void {
 
 /** The output device for the sound of Sunshine streams: "" plays it where the call plays. Streams being watched move at once. */
 export function setStreamSink(sink: string): void {
-  ml.set({ sink });
+  ml.set({ sink, sinkError: "" });
   save();
 }
 
@@ -658,7 +659,13 @@ class Session {
     const sink = streamSink();
     if (sink === this.sink) return;
     this.sink = sink;
-    this.player.setSink(sink);
+    const player = this.player;
+    void player.setSink(sink).catch((error) => {
+      if (!this.alive || this.player !== player || sink !== this.sink) return;
+      this.log("sound: output switch failed: " + String(error));
+      if (ml.get().sink) setStreamSink("");
+      ml.set({ sinkError: String(error) });
+    });
   }
 
   /**
@@ -680,14 +687,13 @@ class Session {
   }
 
   private async openSound(): Promise<void> {
-    const sink = streamSink();
-    const p = await openPcmPlayer(sink).catch(() => null);
+    const p = await openPcmPlayer().catch(() => null);
     if (!p || !this.alive || this.player) {
       void p?.close();
       return;
     }
     this.player = p;
-    this.sink = sink;
+    this.sink = "";
     this.applyGain();
     this.applySink();
     p.onStats((st) => {

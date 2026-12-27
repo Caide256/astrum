@@ -30,6 +30,9 @@ module.exports = {
     artifactName: `${fileName}-Setup-\${version}.\${ext}`,
   },
   portable: {
+    // Embed the files directly with NSIS, avoiding the separate Nsis7z extraction step.
+    useZip: true,
+    unpackDirName: true,
     artifactName: `${fileName}-\${version}-portable.\${ext}`,
   },
   linux: {

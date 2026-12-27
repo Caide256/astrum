@@ -30,7 +30,7 @@ export function IncomingCall() {
   );
 }
 
-/** Over the call while the other person is being rung: ringing, declined or no answer. */
+/** In place of the call grid while the other person is being rung: ringing, declined or no answer. */
 export function CallingBanner() {
   const calling = useStore(app, (s) => s.calling);
   const voiceChannel = useStore(app, (s) => s.voiceChannel);

@@ -18,7 +18,7 @@ import {
 } from "livekit-client";
 
 import { BRAND } from "../brand.ts";
-import { hasAppAudio, setScreenSource, startScreenAudio } from "../desktop.ts";
+import { appLog, hasAppAudio, setScreenSource, startScreenAudio } from "../desktop.ts";
 import { t } from "../i18n/index.ts";
 import { isMxc } from "../mxc.ts";
 import {
@@ -170,7 +170,7 @@ export type VoiceHint = "" | "muted-talk" | "mic-silent";
 export type NetSample = { t: number; rtt: number; outLoss: number; inLoss: number };
 
 /** Video coming in: a camera or a share being watched. */
-export type IncomingVideo = { width: number; height: number; fps: number; kbps: number; codec: string; gpu: boolean };
+export type IncomingVideo = { width: number; height: number; fps: number; kbps: number; codec: string; gpu: boolean | null };
 
 export type NetStats = {
   server: string;
@@ -296,7 +296,7 @@ export type ShareOptions = { audio: boolean; height: number; fps: number; name: 
 export type CodecInfo = {
   codec: string;
   engine: string;
-  gpu: boolean;
+  gpu: boolean | null;
   fps: number;
   width: number;
   height: number;
@@ -306,10 +306,27 @@ export type CodecInfo = {
   limit: string;
 };
 
-/** Tell a hardware codec from a software one by its implementation name. */
-function onGpu(name: string, flag: unknown): boolean {
+// Chromium may omit both implementation and power efficiency. Missing stats
+// are not proof of software encoding, even for a running hardware encoder.
+function onGpu(name: string, flag: unknown): boolean | null {
   if (flag === true) return true;
-  return /MediaFoundation|D3D11|DXVA|NVIDIA|NVENC|Intel|AMD|ExternalEncoder|ExternalDecoder/i.test(name);
+  if (/MediaFoundation|D3D11|DXVA|NVIDIA|NVENC|Intel|AMD|ExternalEncoder|ExternalDecoder|VideoEncodeAccelerator/i.test(name)) return true;
+  if (/libvpx|openh264|libaom|libdav1d|libx26[45]|ffmpeg|software/i.test(name)) return false;
+  return null;
+}
+
+function videoStats(stats: RTCStatsReport, kind: "outbound-rtp" | "inbound-rtp") {
+  let best: Record<string, any> | undefined;
+  let rank = -1;
+  for (const row of stats.values()) {
+    if (row.type !== kind || row.kind !== "video") continue;
+    const score = (row.active === false ? 0 : 4) + (row.framesPerSecond > 0 ? 2 : 0) + (row.frameWidth ? 1 : 0);
+    if (score > rank) {
+      best = row;
+      rank = score;
+    }
+  }
+  return best;
 }
 
 async function readCodec(
@@ -317,12 +334,8 @@ async function readCodec(
   kind: "outbound-rtp" | "inbound-rtp",
 ): Promise<Omit<CodecInfo, "serverCodecs"> | null> {
   const stats = await pc.getStats();
-  let found: Record<string, any> | null = null;
-  stats.forEach((s: Record<string, any>) => {
-    if (s.type === kind && s.kind === "video") found = s;
-  });
-  if (!found) return null;
-  const f = found as Record<string, any>;
+  const f = videoStats(stats, kind);
+  if (!f) return null;
   const engine = String(f.encoderImplementation ?? f.decoderImplementation ?? "");
   const codec = String((stats.get(f.codecId) as Record<string, any> | undefined)?.mimeType ?? "").replace(/^video\//i, "");
   return {
@@ -419,7 +432,7 @@ function hasH264(): boolean {
   }
 }
 
-/** H264 is encoded by the GPU, VP8 only by the CPU. */
+/** Prefer H264 when offered. The actual encoder is reported by WebRTC. */
 function screenCodec(pref: ShareCodec): "h264" | "vp8" {
   if (pref === "vp8") return "vp8";
   return hasH264() ? "h264" : "vp8";
@@ -1191,7 +1204,7 @@ export class VoiceClient {
     const room = this.room;
     if (!room || room.state !== ConnectionState.Connected) return;
 
-    if (patch.spkId !== undefined && patch.spkId) {
+    if (patch.spkId !== undefined) {
       try {
         await room.switchActiveDevice("audiooutput", patch.spkId);
       } catch (e) {
@@ -1927,38 +1940,56 @@ export class VoiceClient {
     const room = this.room;
     if (!room) return;
 
+    const screen = this.screenTrack;
     const stop = this.stopHelper;
     this.stopHelper = null;
     await stop?.();
+    if (!screen || screen !== this.screenTrack) return;
 
     let feed = this.screenFeed;
     const fresh = !feed;
     if (!feed) {
       feed = await openPcmFeed();
+      if (screen !== this.screenTrack) {
+        await feed.close();
+        return;
+      }
       this.screenFeed = feed;
     }
     try {
-      this.stopHelper = await startScreenAudio(
+      const stopCapture = await startScreenAudio(
         sourceId,
-        (chunk) => this.screenFeed?.push(chunk),
+        (chunk) => { if (this.screenFeed === feed) feed.push(chunk); },
         (reason) => {
           if (reason) this.patch({ error: t("voice.err.shareAudioStopped", { reason }) });
         },
       );
+      if (this.screenFeed !== feed || screen !== this.screenTrack) {
+        await stopCapture?.();
+        return;
+      }
+      this.stopHelper = stopCapture;
     } catch (e) {
+      if (this.screenFeed !== feed) return;
       await this.stopScreenAudio();
       this.patch({ error: t("voice.err.shareNoAudio", { error: String((e as Error)?.message ?? e) }) });
       return;
     }
     if (!fresh) return;
     this.screenAudio = new LocalAudioTrack(feed.track);
-    await room.localParticipant.publishTrack(this.screenAudio, {
-      source: Track.Source.ScreenShareAudio,
-      dtx: false,
-      red: false,
-      forceStereo: true,
-      audioPreset: AudioPresets.musicHighQualityStereo,
-    });
+    try {
+      await room.localParticipant.publishTrack(this.screenAudio, {
+        source: Track.Source.ScreenShareAudio,
+        dtx: false,
+        red: false,
+        forceStereo: true,
+        audioPreset: AudioPresets.musicHighQualityStereo,
+      });
+    } catch (e) {
+      if (this.screenFeed !== feed) return;
+      await this.stopScreenAudio();
+      this.patch({ error: t("voice.err.shareNoAudio", { error: String(e) }) });
+    }
   }
 
   private async stopScreenAudio(): Promise<void> {
@@ -2066,7 +2097,7 @@ export class VoiceClient {
     this.shareCodecNow = codec;
     this.viewers.clear();
     const dims = await this.tuneScreen(track, opts.fps);
-    if (codec === "h264" && this.state.settings.shareCodec === "auto") this.watchEncoder(track);
+    this.watchEncoder(track, codec);
 
     const sysAudio = stream.getAudioTracks()[0];
     if (sysAudio) {
@@ -2084,11 +2115,11 @@ export class VoiceClient {
         this.engineAudio = null;
       }
     }
+    this.patch({ error: "" });
     if (helper && sourceId) await this.startScreenAudio(sourceId);
 
     this.patch({
-      error: "",
-      share: { sourceId: sourceId ?? "", name: opts.name, audio: opts.audio, ...dims, fps: opts.fps },
+      share: { sourceId: sourceId ?? "", name: opts.name, audio: !!(this.screenAudio || this.engineAudio), ...dims, fps: opts.fps },
     });
     this.sound("streamStart");
     this.refreshMembers(true);
@@ -2120,7 +2151,8 @@ export class VoiceClient {
    * and shrinks the picture to a blur. Either way the same capture is
    * published again as VP8, which is much better on the CPU.
    */
-  private watchEncoder(track: LocalVideoTrack): void {
+  private watchEncoder(track: LocalVideoTrack, requested: "h264" | "vp8"): void {
+    let lastReport = "";
     window.clearInterval(this.codecWatch);
     let silentFor = 0;
     let last = performance.now();
@@ -2136,26 +2168,31 @@ export class VoiceClient {
         const now = performance.now();
         const step = now - last;
         last = now;
-        let frames = 0;
-        let engine = "";
-        let efficient: unknown = undefined;
-        stats.forEach((s: Record<string, any>) => {
-          if (s.type === "outbound-rtp" && s.kind === "video") {
-            frames += Number(s.framesEncoded ?? 0);
-            engine = String(s.encoderImplementation ?? engine);
-            efficient = s.powerEfficientEncoder ?? efficient;
-          }
-        });
+        if (this.screenTrack !== track) return;
+        const row = videoStats(stats, "outbound-rtp");
+        const frames = Number(row?.framesEncoded ?? 0);
+        const engine = String(row?.encoderImplementation ?? "");
+        const efficient = row?.powerEfficientEncoder;
+        const codec = String(stats.get(row?.codecId)?.mimeType ?? "").replace(/^video\//i, "").toLowerCase();
+        if (frames && codec && lastReport !== codec + engine) {
+          lastReport = codec + engine;
+          appLog(`share encoder: requested=${requested}, negotiated=${codec}, implementation=${engine || "unknown"}, efficient=${efficient ?? "unknown"}, frames=${frames}, server=${this.serverCodecs().join(",") || "unknown"}`);
+        }
+        // LiveKit can negotiate VP8 itself if the server doesn't allow H264.
+        if (requested !== "h264" || this.state.settings.shareCodec !== "auto" || (codec && codec !== "h264")) {
+          if (frames || now - started > 15000) window.clearInterval(this.codecWatch);
+          return;
+        }
         const active = sender.getParameters().encodings?.some((e) => e.active !== false) ?? false;
         if (frames > 0) {
           silentFor = 0;
-          // the implementation is known once frames go out
-          if (engine && !onGpu(engine, efficient)) {
+          // Switch only on positive evidence of software H264.
+          if (codec === "h264" && onGpu(engine, efficient) === false) {
             window.clearInterval(this.codecWatch);
             void this.moveToVp8(track, "voice.err.gpuBusy");
             return;
           }
-          if (engine && now - started > 15_000) window.clearInterval(this.codecWatch);
+          if (now - started > 15_000) window.clearInterval(this.codecWatch);
           return;
         }
         silentFor = active ? silentFor + step : 0;
@@ -2163,7 +2200,7 @@ export class VoiceClient {
           window.clearInterval(this.codecWatch);
           void this.moveToVp8(track, "voice.err.gpuFallback");
         }
-      });
+      }).catch(() => undefined);
     }, 1000);
   }
 
@@ -2182,6 +2219,7 @@ export class VoiceClient {
       const track = await this.publishScreen(video, this.shareFps, "vp8");
       this.screenTrack = track;
       this.shareCodecNow = "vp8";
+      this.watchEncoder(track, "vp8");
       await this.tuneScreen(track, this.shareFps);
       this.patch({ error: t(why) });
     } catch (e) {
@@ -2235,14 +2273,35 @@ export class VoiceClient {
     }
     const dims = await this.tuneScreen(track, opts.fps);
 
+    this.patch({ error: "" });
     if (helper && sourceId) await this.startScreenAudio(sourceId);
     else await this.stopScreenAudio();
 
     this.patch({
-      error: "",
-      share: { sourceId: sourceId ?? "", name: opts.name, audio: opts.audio, ...dims, fps: opts.fps },
+      share: { sourceId: sourceId ?? "", name: opts.name, audio: !!this.screenAudio, ...dims, fps: opts.fps },
     });
     this.refreshMembers(true);
+  }
+
+  private changingAudio = false;
+
+  /** Toggle only the helper feed. No new capture or video renegotiation. */
+  async toggleShareAudio(): Promise<void> {
+    const { share } = this.state;
+    const track = this.screenTrack;
+    if (!track || !share?.sourceId || !hasAppAudio || this.engineAudio || this.changingAudio) return;
+    this.changingAudio = true;
+    this.patch({ error: "" });
+    try {
+      if (this.screenAudio) await this.stopScreenAudio();
+      else await this.startScreenAudio(share.sourceId);
+      if (this.screenTrack !== track || this.state.share !== share) return;
+      this.patch({ share: { ...share, audio: !!this.screenAudio } });
+    } catch (e) {
+      this.patch({ error: t("voice.err.shareNoAudio", { error: String(e) }) });
+    } finally {
+      this.changingAudio = false;
+    }
   }
 
   /** Change quality on the fly with the same source: no restart, no flicker for viewers. */
@@ -2271,7 +2330,7 @@ export class VoiceClient {
       if (opts.audio) await this.startScreenAudio(share.sourceId);
       else await this.stopScreenAudio();
     }
-    this.patch({ share: { ...share, ...dims, fps: opts.fps, audio: opts.audio } });
+    if (track === this.screenTrack) this.patch({ share: { ...share, ...dims, fps: opts.fps, audio: !!(this.screenAudio || this.engineAudio) } });
   }
 
   async stopScreen(quiet = false): Promise<void> {

@@ -28,7 +28,7 @@ const hostile = {
   stars: "*a".repeat(20_000),
   brackets: "[".repeat(30_000),
   pipes: "|a".repeat(20_000) + "\n|---|\n" + "|b".repeat(20_000),
-  url: "rlvoice.duckdns.org".repeat(500),
+  url: "voice.example.org".repeat(500),
 };
 for (const [name, text] of Object.entries(hostile)) {
   fast(`parse ${name}`, () => parse(text));
@@ -43,7 +43,7 @@ assert.equal(parse("> > hi")[0].c[0].t, "quote");
 
 // code blocks: the line that froze 0.9.11, long lines, every scanner on junk
 const fences = ["", "js", "ts", "py", "cs", "go", "rs", "cpp", "sh", "ps1", "sql", "json", "yaml", "toml", "ini", "html", "css", "scss", "diff", "md"];
-const junk = ["rlvoice.duckdns.org".repeat(12), "a" + " ".repeat(20_000) + "b", "${".repeat(10_000), "--".repeat(10_000)];
+const junk = ["voice.example.org".repeat(12), "a" + " ".repeat(20_000) + "b", "${".repeat(10_000), "--".repeat(10_000)];
 for (let k = 0; k < 8; k += 1) {
   junk.push(Array.from({ length: 6000 }, () => " \t\n!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~aZ09"[Math.floor(Math.random() * 38)]).join(""));
 }

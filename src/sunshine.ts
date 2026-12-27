@@ -35,7 +35,7 @@ export type SunState = {
   clients: SunClient[] | null;
   /** Accounts let in: they watch without asking again. Kept on this computer. */
   allowed: string[];
-  devices: { displays: SunDisplay[] } | null;
+  devices: { displays: SunDisplay[]; outputs: {id: string; name: string}[] } | null;
   /** The own stream is announced in the call. */
   live: boolean;
   /** Starting: downloading, starting Sunshine, waiting for it. */
@@ -54,6 +54,7 @@ const ALLOWED_KEY = "app.sunshine.allowed";
 const DEFAULTS: SunSettings = {
   output: "",
   audio: true,
+  audioSource: "",
   encoder: "",
   maxKbps: 0,
   viewers: 4,
@@ -71,6 +72,7 @@ function load(): SunSettings {
     return {
       output: typeof raw?.output === "string" ? raw.output : "",
       audio: raw?.audio !== false,
+      audioSource: typeof raw?.audioSource === "string" ? raw.audioSource : "",
       encoder: enc === "nvenc" || enc === "amdvce" || enc === "quicksync" || enc === "software" ? enc : "",
       maxKbps: Math.max(0, Math.min(500_000, Number(raw?.maxKbps) || 0)),
       viewers: Math.max(1, Math.min(8, Math.round(Number(raw?.viewers) || DEFAULTS.viewers))),
@@ -117,9 +119,9 @@ export function setSunSettings(patch: Partial<SunSettings>): void {
   const settings = { ...sun.get().settings, ...patch };
   sun.set({ settings });
   // the sound switches at once, during a stream too
-  if (patch.audio !== undefined && sun.get().live) {
-    if (!patch.audio) sun.set({ noSound: false });
-    void bridge?.audio(patch.audio);
+  if ((patch.audio !== undefined || patch.audioSource !== undefined) && sun.get().live) {
+    sun.set({ noSound: false });
+    void bridge?.audio(settings.audio, settings.audioSource).catch(() => sun.set({ noSound: true }));
   }
   try {
     localStorage.setItem(KEY, JSON.stringify(settings));
@@ -225,6 +227,10 @@ export async function startSunshineStream(): Promise<boolean> {
   const src = sourceOf(settings.output);
   voice.setSunshine({ v: 2, port: res.port ?? 49989, w: src.w, h: src.h, fps: src.fps, uid: res.uid ?? "" });
   sun.set({ busy: "", live: true, requests: [], encoder: res.encoder ?? "" });
+  const latest = sun.get().settings;
+  if (latest.audio !== settings.audio || latest.audioSource !== settings.audioSource) {
+    setSunSettings({ audio: latest.audio, audioSource: latest.audioSource });
+  }
   await refreshClients();
   // access taken away while Sunshine was off
   if (revoked.length) {

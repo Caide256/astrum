@@ -221,6 +221,12 @@ export const IconReply = (p: Props) => (
   </Svg>
 );
 
+export const IconExitFull = (p: Props) => (
+  <Svg {...p}>
+    <path d="M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4" />
+  </Svg>
+);
+
 export const IconFullscreen = (p: Props) => (
   <Svg {...p}>
     <path d="M2.6 6V2.6h3.4M13.4 6V2.6H10M2.6 10v3.4H6M13.4 10v3.4H10" />

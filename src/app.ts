@@ -2429,7 +2429,7 @@ export const serverAdmin = {
   syncRoles: (spaceId: string) =>
     adminRun(t("busy.syncRoles"), t("admin.what.syncRoles"), () => admin.syncRoles(need(), spaceId)),
   owner: (spaceId: string) => (client ? admin.creatorOf(client.getRoom(spaceId)) : ""),
-  browse: (spaceId: string): Promise<BrowseChannel[]> => (client ? browseChannels(client, spaceId) : Promise.resolve([])),
+  browse: (spaceId: string, requireHierarchy = false): Promise<BrowseChannel[]> => (client ? browseChannels(client, spaceId, requireHierarchy) : Promise.resolve([])),
   removeChannel: (spaceId: string, roomId: string) =>
     adminRun(t("busy.deleteChannel"), "", async () => {
       await deleteChannel(need(), spaceId, roomId);
@@ -3490,6 +3490,10 @@ async function withVoiceError(run: () => Promise<void>): Promise<void> {
   await run();
   const err = voice.getState().error;
   if (err) app.set({ error: err });
+}
+
+export function toggleShareAudio(): Promise<void> {
+  return withVoiceError(() => voice.toggleShareAudio());
 }
 
 /** Camera. With several cameras a picker with live previews comes first. */

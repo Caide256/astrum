@@ -46,6 +46,7 @@ fn main() -> ExitCode {
     let target: i64 = arg.parse().unwrap_or(0);
 
     let result = match mode {
+        "audio-outputs" => audio::list_outputs(),
         "exclude" if target > 0 => audio::capture(target as u32, false),
         // Windows builds the process tree itself, so child processes of the
         // window's program are included. Walking up to a parent by pid is

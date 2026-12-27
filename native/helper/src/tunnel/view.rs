@@ -70,8 +70,77 @@ struct View {
 #[derive(Default)]
 struct SoundCount {
     last: Option<u32>,
+    pending: Vec<(u32, Vec<u8>)>,
     lost: u32,
     reported: Option<Instant>,
+}
+
+impl SoundCount {
+    // Spend up to 20 ms of the existing playback reserve on late packets.
+    // In-order audio bypasses the queue. Only a gap needs a copy.
+    fn push(&mut self, seq: u32, frame: &[u8], mut emit: impl FnMut(&[u8])) {
+        const WINDOW: u32 = 4;
+        let mut next = self.last.map_or(seq, |last| last.wrapping_add(1));
+        let distance = seq.wrapping_sub(next);
+        if distance >= 1 << 31 || self.pending.iter().any(|(s, _)| *s == seq) {
+            return;
+        }
+        if distance == 0 {
+            emit(frame);
+            self.last = Some(seq);
+            next = seq.wrapping_add(1);
+        } else {
+            self.pending.push((seq, frame.to_vec()));
+        }
+        while !self.pending.is_empty() {
+            let mut first = 0;
+            let mut gap = u32::MAX;
+            let mut newest = 0;
+            for (i, (s, _)) in self.pending.iter().enumerate() {
+                let d = s.wrapping_sub(next);
+                newest = newest.max(d);
+                if d < gap {
+                    first = i;
+                    gap = d;
+                }
+            }
+            if gap > 0 && newest < WINDOW {
+                break;
+            }
+            let (s, data) = self.pending.swap_remove(first);
+            self.lost = self.lost.saturating_add(gap.min(1000));
+            emit(&data);
+            self.last = Some(s);
+            next = s.wrapping_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SoundCount;
+
+    fn play(ids: &[u32]) -> (Vec<u8>, u32) {
+        let mut count = SoundCount::default();
+        let mut out = vec![];
+        for &id in ids {
+            count.push(id, &[id as u8], |frame| out.push(frame[0]));
+            assert!(count.pending.len() < 4);
+        }
+        (out, count.lost)
+    }
+
+    #[test]
+    fn reorders_and_deduplicates() {
+        assert_eq!(play(&[7, 9, 10, 9, 8, 8]), (vec![7, 8, 9, 10], 0));
+        assert_eq!(play(&[u32::MAX, 1, 0]), (vec![255, 0, 1], 0));
+    }
+
+    #[test]
+    fn releases_after_loss() {
+        assert_eq!(play(&[1, 3, 5, 4, 6, 2]), (vec![1, 3, 4, 5, 6], 1));
+        assert_eq!(play(&[1, 20000]), (vec![1, 32], 1000));
+    }
 }
 
 fn bye(view: &View) -> ! {
@@ -128,19 +197,12 @@ impl View {
             SEG => self.streams.on_seg(&self.link, &self.socks, body, None),
             ACK => self.streams.on_ack(body),
             RST => self.streams.on_rst(body),
-            // 5 ms of 48 kHz stereo is 960 bytes: anything far bigger is not a sound frame
-            PCM if body.len() >= 5 && body.len() <= 4096 => {
+            // Type and sequence, followed by either silence or exactly 5 ms of stereo PCM.
+            PCM if matches!(body.len(), 5 | 965) => {
                 let seq = u32::from_be_bytes([body[1], body[2], body[3], body[4]]);
                 if let Ok(mut c) = self.sound.lock() {
-                    match c.last {
-                        // seen already: a frame sent twice
-                        Some(l) if seq <= l && l - seq < 1_000_000 => return,
-                        Some(l) if seq > l.wrapping_add(1) => c.lost += (seq - l - 1).min(1000),
-                        _ => {}
-                    }
-                    c.last = Some(seq);
+                    c.push(seq, &body[1..], |frame| record(4, frame));
                 }
-                record(4, &body[1..]);
             }
             BYE => {
                 event("{\"ev\":\"down\",\"reason\":\"bye\"}".into());

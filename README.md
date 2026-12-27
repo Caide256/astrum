@@ -111,7 +111,7 @@ over LiveKit and interoperates with Element Call. The interface is in Russian an
   ```
 
 - Регистрация по кодам приглашений: в Synapse `enable_registration: true` и
-  `registration_requires_token: true`, коды создаются [админским API](https://element-hq.github.io/synapse/latest/usage/administration/admin_api/registration_tokens.html).
+  `registration_requires_token: true`.
   Код вписывается при регистрации в поле «Код приглашения». Капчу и подтверждение почты
   программа не умеет, таким серверам регистрация через Element.
 - В LiveKit разрешить `video/h264` в `enabled_codecs`, иначе демонстрацию кодирует процессор.
@@ -188,9 +188,9 @@ npm run native:build     # только нативный помощник
 
 ### Выпуск версии
 
-1. Поднять версию в `package.json`.
+1. Обновить версию в `package.json` и `package-lock.json` командой `npm version patch --no-git-tag-version`.
 2. `npm run desktop:build`. В конце скрипт `scripts/release-files.cjs` напишет список файлов.
-3. Создать релиз на GitHub с тегом `v<версия>` (например, `v0.6.0`) и приложить файлы из
+3. Создать релиз на GitHub с тегом `v<версия>` (например, `v0.9.14`) и приложить файлы из
    `release/`: установщик, его `.blockmap`, портативный exe и **обязательно `latest.yml`**.
    По нему программа находит установщик и проверяет его SHA-512.
 4. В описание релиза вставить раздел версии из `CHANGELOG.md`: две сворачиваемые части,

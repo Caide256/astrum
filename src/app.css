@@ -1961,6 +1961,16 @@ button.hangup:hover:not(:disabled) {
   transition: opacity 0.15s ease;
 }
 
+.ctile .tile-tools {
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  z-index: 3;
+  -webkit-app-region: no-drag;
+}
+
+.ctile:fullscreen .tile-tools,
+.ctile:focus-within .tile-tools,
 .ctile:hover .tile-tools {
   opacity: 1;
 }
@@ -3507,6 +3517,11 @@ button.file-chip .state {
 
 .share-quality > .state {
   font-size: 12px;
+}
+
+.share-modal {
+  max-height: calc(100vh - var(--titlebar-h, 0px) - 48px);
+  overflow: auto;
 }
 
 .share-modal .row {
@@ -8198,7 +8213,10 @@ button.unread-bar:active:not(:disabled) {
   align-items: center;
   gap: 12px;
   padding: 22px 28px;
-  min-width: 260px;
+  width: min(360px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--bg-1);
@@ -8332,6 +8350,39 @@ button.unread-bar:active:not(:disabled) {
   box-shadow: 0 6px 20px var(--shadow);
   transform: translateX(-50%);
   animation: toast-in 0.2s ease-out;
+}
+
+.rejoin-bar .rejoin-close {
+  flex: none;
+  padding: 5px;
+  color: var(--text);
+}
+
+.channel-ratio {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#sun-audio-source {
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+}
+
+.channel-picker .switch:focus-within i {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.channel-picker {
+  max-height: 80vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.channel-picker .admin-row {
+  padding: 6px 0;
 }
 
 .rejoin-bar > svg {

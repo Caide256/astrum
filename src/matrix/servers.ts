@@ -34,6 +34,7 @@ export type Server = {
   name: string;
   avatar: string | null;
   channels: Channel[];
+  childRevision: string;
 };
 
 /** Room types treated as voice channels. */
@@ -135,6 +136,7 @@ export function listServers(client: MatrixClient): Server[] {
       name: room.name || room.roomId,
       avatar: avatarOf(room),
       channels,
+      childRevision: children.map((ev) => ev.getId()).join(","),
     });
   }
   servers.sort((a, b) => compareText(a.name, b.name));
@@ -355,12 +357,13 @@ const OPEN_RULES = new Set(["public", "restricted", "knock_restricted"]);
  * joined. The child list comes from the space itself; details about unjoined
  * channels come from the server's hierarchy API.
  */
-export async function browseChannels(client: MatrixClient, spaceId: string): Promise<BrowseChannel[]> {
+export async function browseChannels(client: MatrixClient, spaceId: string, requireHierarchy = false): Promise<BrowseChannel[]> {
   const space = client.getRoom(spaceId);
   let rooms: HierarchyRoom[] = [];
   try {
     rooms = await hierarchy(client, spaceId);
-  } catch {
+  } catch (error) {
+    if (requireHierarchy) throw error;
     // no hierarchy from the server: show what is known locally
   }
   const byId = new Map(rooms.map((r) => [r.room_id, r]));
@@ -392,8 +395,8 @@ export async function browseChannels(client: MatrixClient, spaceId: string): Pro
       kind: VOICE_ROOM_TYPES.has(type) ? "voice" : "text",
       members: h?.num_joined_members ?? local?.getJoinedMemberCount() ?? 0,
       joined: membership === "join",
-      // unknown to the hierarchy: probably private, but joining may still work
-      joinable: membership === "join" || membership === "invite" || !h || OPEN_RULES.has(rule),
+      // Unknown children and banned rooms must not be offered for joining.
+      joinable: membership === "join" || membership === "invite" || (membership !== "ban" && !!h && OPEN_RULES.has(rule)),
       suggested: !!content.suggested,
       via: Array.isArray(content.via) ? content.via : [],
       order: String(content.order ?? ""),

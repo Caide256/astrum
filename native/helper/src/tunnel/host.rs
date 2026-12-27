@@ -1,13 +1,13 @@
 //! The streamer's end: one UDP socket for all viewers, a session per viewer.
 //!
-//! `native-helper tunnel host <base port> <udp port> <audio 0/1> <app pid> <lan ips> <ipv6 addrs>`
+//! `native-helper tunnel host <base port> <udp port> <audio 0/1> <app pid> <lan ips> <ipv6 addrs> <output id or ->`
 //!
 //! Prints JSON lines: "ready" with this side's candidates once STUN answered,
 //! then "offer", "up" and "down" per viewer. Lines on stdin:
 //!   peer <id> <viewer key> <nat> <candidates>   a viewer the streamer let in
 //!   cand <address>                               one more candidate (the router's port, a forwarded one)
 //!   drop <id>                                    end that viewer's session
-//!   audio <0/1>                                  the computer's sound off or on, during the stream too
+//!   audio <0/1> <output id or ->                                  the computer's sound off or on, during the stream too
 //!   stop                                         (or the end of input) end everything
 //!
 //! An "offer" carries this side's candidates as they are at that moment: the
@@ -73,9 +73,9 @@ struct Host {
     /// Addresses packets came from that were not a session's: reported once, for the stream log.
     stray: Heard,
     /// The computer's sound goes to viewers: switched from the app while the stream runs.
-    audio: AtomicBool,
+    audio: Mutex<(bool, String, u64)>,
     pid: u32,
-    audio_running: AtomicBool,
+    audio_started: AtomicBool,
     pcm_seq: AtomicU32,
 }
 
@@ -113,57 +113,75 @@ impl Host {
         json_line(&format!("{{\"ev\":\"down\",\"id\":\"{}\",\"reason\":\"{reason}\"}}", s.id));
     }
 
-    /// The sound starts with the first viewer and stops when the last one is gone.
-    /// Switched off, it goes on as silent frames: the viewers' players keep
-    /// their pace and the sound is back at once when it is switched on again.
+    // One worker per host. Only its WASAPI client changes when the source changes.
     fn wake_audio(self: &Arc<Self>) {
-        if !self.audio.load(Ordering::Relaxed) || self.audio_running.swap(true, Ordering::SeqCst) {
+        if self.audio_started.swap(true, Ordering::SeqCst) {
             return;
         }
         let host = self.clone();
         std::thread::spawn(move || {
-            let mut idle_since: Option<Instant> = None;
-            // the last frame with sound, sent again before the next one to viewers who lose frames
-            let mut prev: Option<Vec<u8>> = None;
-            let res = crate::audio::capture_to(host.pid, false, &mut |chunk| {
-                let up: Vec<Arc<Session>> = host.list().into_iter().filter(|s| s.up.load(Ordering::Relaxed)).collect();
-                if up.is_empty() {
-                    let since = *idle_since.get_or_insert_with(Instant::now);
-                    return since.elapsed() < Duration::from_secs(2);
+            let com = wasapi::initialize_mta().ok().map_err(|e| e.to_string());
+            loop {
+                if !host.list().iter().any(|s| s.up.load(Ordering::Relaxed)) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
                 }
-                idle_since = None;
-                // 5 ms frames: one packet each, well under the path's MTU. A silent
-                // one goes out as its number alone: the viewer plays 5 ms of silence.
-                // A viewer whose network loses frames gets the one before each frame
-                // again just ahead of it: a single lost frame is there after all.
-                let off = !host.audio.load(Ordering::Relaxed);
-                for frame in chunk.chunks(crate::audio::CHUNK / 2) {
-                    let seq = host.pcm_seq.fetch_add(1, Ordering::Relaxed);
-                    let silent = off || frame.chunks_exact(2).all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= QUIET_SAMPLE);
-                    let packet = |seq: u32, data: &[u8]| {
-                        let mut p = Vec::with_capacity(5 + data.len());
-                        p.push(PCM);
-                        p.extend_from_slice(&seq.to_be_bytes());
-                        p.extend_from_slice(data);
-                        p
-                    };
-                    let now = packet(seq, if silent { &[] } else { frame });
-                    let again = prev.as_ref().map(|data| packet(seq.wrapping_sub(1), data));
-                    for s in &up {
-                        if let Some(a) = again.as_ref().filter(|_| s.sound_twice()) {
-                            s.link.send(&host.socks, a);
-                        }
-                        s.link.send(&host.socks, &now);
+                let (enabled, output, revision) = host.audio.lock().unwrap().clone();
+                let mut prev = None;
+                let mut send = |chunk: &[u8]| {
+                    if host.audio.lock().unwrap().2 != revision {
+                        return false;
                     }
-                    prev = if silent { None } else { Some(frame.to_vec()) };
+                    let up: Vec<_> = host.list().into_iter().filter(|s| s.up.load(Ordering::Relaxed)).collect();
+                    if up.is_empty() { return false; }
+                    host.send_audio(&up, chunk, &mut prev);
+                    true
+                };
+                if enabled {
+                    let result = com.clone().and_then(|_| crate::audio::capture_source(host.pid, false, &output, &mut send));
+                    match result {
+                        Ok(()) => continue,
+                        Err(e) if host.audio.lock().unwrap().2 == revision => {
+                            json_line(&format!(r#"{{"ev":"audio-error","text":{}}}"#, crate::moonlight::json_str(&e)));
+                        }
+                        Err(_) => continue,
+                    }
                 }
-                true
-            });
-            if let Err(e) = res {
-                json_line(&format!("{{\"ev\":\"audio-error\",\"text\":{}}}", crate::moonlight::json_str(&e)));
+                // Muted or unavailable: send silent frames until a new setting arrives.
+                let mut next = Instant::now();
+                while send(&[0; crate::audio::CHUNK]) {
+                    next += Duration::from_millis(10);
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
             }
-            host.audio_running.store(false, Ordering::SeqCst);
         });
+    }
+
+    fn send_audio(&self, up: &[Arc<Session>], chunk: &[u8], prev: &mut Option<Vec<u8>>) {
+        // 5 ms frames: one packet each, well under the path's MTU. A silent
+        // one goes out as its number alone: the viewer plays 5 ms of silence.
+        // A viewer whose network loses frames gets the one before each frame
+        // again just ahead of it: a single lost frame is there after all.
+        for frame in chunk.chunks(crate::audio::CHUNK / 2) {
+            let seq = self.pcm_seq.fetch_add(1, Ordering::Relaxed);
+            let silent = frame.chunks_exact(2).all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= QUIET_SAMPLE);
+            let packet = |seq: u32, data: &[u8]| {
+                let mut p = Vec::with_capacity(5 + data.len());
+                p.push(PCM);
+                p.extend_from_slice(&seq.to_be_bytes());
+                p.extend_from_slice(data);
+                p
+            };
+            let now = packet(seq, if silent { &[] } else { frame });
+            let again = prev.as_ref().map(|data| packet(seq.wrapping_sub(1), data));
+            for s in up {
+                if let Some(a) = again.as_ref().filter(|_| s.sound_twice()) {
+                    s.link.send(&self.socks, a);
+                }
+                s.link.send(&self.socks, &now);
+            }
+            *prev = if silent { None } else { Some(frame.to_vec()) };
+        }
     }
 
     fn handle(self: &Arc<Self>, from: SocketAddr, buf: &mut [u8]) {
@@ -378,9 +396,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         socks: Arc::new(Socks::new(v4, v6sock)),
         sessions: Mutex::new(HashMap::new()),
         stray: Heard::default(),
-        audio: AtomicBool::new(audio),
+        audio: Mutex::new((audio, args.get(6).filter(|s| !matches!(s.as_str(), "-" | "")).cloned().unwrap_or_default(), 0)),
         pid,
-        audio_running: AtomicBool::new(false),
+        audio_started: AtomicBool::new(false),
         pcm_seq: AtomicU32::new(0),
     });
     json_line(&format!(
@@ -445,11 +463,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     host.close(s.link.sid, "dropped");
                 }
             }
-            ["audio", on] => {
-                host.audio.store(*on == "1", Ordering::Relaxed);
-                if *on == "1" && host.list().iter().any(|s| s.up.load(Ordering::Relaxed)) {
-                    host.wake_audio();
-                }
+            ["audio", on, source] => {
+                let mut state = host.audio.lock().unwrap();
+                let id = if *source == "-" { "" } else { source };
+                *state = (*on == "1", id.to_owned(), state.2.wrapping_add(1));
             }
             ["stop"] => break,
             _ => {}

@@ -123,16 +123,16 @@ function useCodec(read: () => Promise<CodecInfo | null>): CodecInfo | null {
 export function CodecLine({ info, sending }: { info: CodecInfo | null; sending: boolean }) {
   if (!info) return <div className="menu-note">{t("codec.checking")}</div>;
   const size = info.width ? ` · ${info.width}×${info.height}` : "";
-  const noH264 = sending && !info.gpu && info.serverCodecs.length > 0 && !info.serverCodecs.includes("H264");
-  const who = sending ? (info.gpu ? t("codec.encodeGpu") : t("codec.encodeCpu")) : info.gpu ? t("codec.decodeGpu") : t("codec.decodeCpu");
+  const noH264 = sending && !!info.codec && info.codec !== "H264" && info.serverCodecs.length > 0 && !info.serverCodecs.includes("H264");
+  const who = info.gpu === null ? t(sending ? "codec.encodeUnknown" : "codec.decodeUnknown") : sending ? (info.gpu ? t("codec.encodeGpu") : t("codec.encodeCpu")) : info.gpu ? t("codec.decodeGpu") : t("codec.decodeCpu");
   return (
-    <div className={`menu-note codec ${info.gpu ? "gpu" : "cpu"}`}>
+    <div className={`menu-note codec ${info.gpu === null ? "unknown" : info.gpu ? "gpu" : "cpu"}`}>
       <b>{who}</b> · {info.codec || "?"}
       {size} · {t("codec.fps", { fps: info.fps })}
-      {noH264 && <div className="codec-why">{t("codec.noH264", { codec: info.serverCodecs[0] })}</div>}
+      {noH264 && <div className="codec-why">{t("codec.noH264", { codec: info.codec })}</div>}
       {info.limit === "cpu" && <div className="codec-why">{t("codec.limitCpu")}</div>}
       {info.limit === "bandwidth" && <div className="codec-why">{t("codec.limitNet")}</div>}
-      {sending && !info.gpu && !noH264 && /h264/i.test(info.codec) && <div className="codec-why">{t("codec.gpuRefused")}</div>}
+      {sending && info.gpu === false && !noH264 && /h264/i.test(info.codec) && <div className="codec-why">{t("codec.gpuRefused")}</div>}
     </div>
   );
 }

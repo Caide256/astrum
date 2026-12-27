@@ -20,7 +20,7 @@ const { streamLog } = require("./streamlog.cjs");
  * no web UI outside this computer, no tray icon, no UPnP, and no input from
  * viewers: keyboard, mouse and gamepads are off, a viewer only watches.
  * Sunshine's own sound capture is off too: it would carry the call; the
- * tunnel sends the computer's sound without the app's own.
+ * tunnel captures the selected render endpoint or the mix excluding Astrum.
  *
  * Viewers do not connect to Sunshine's ports: nothing needs to be open on
  * the router. The native helper's tunnel (native/helper/src/tunnel) punches
@@ -233,6 +233,12 @@ function runOnce(args, timeoutMs) {
 
 /* ------------------------------------------------------------------ config */
 
+function captureId(value) {
+  if (value === "" || value == null) return "-";
+  if (typeof value !== "string" || !/^(?:[0-9a-f]{2}){1,1024}$/.test(value)) throw Error("Invalid audio endpoint");
+  return value;
+}
+
 function cleanSettings(raw) {
   const s = raw && typeof raw === "object" ? raw : {};
   const text = (v, max) => (typeof v === "string" ? v.replace(/[\r\n]/g, "").slice(0, max) : "");
@@ -240,6 +246,7 @@ function cleanSettings(raw) {
   return {
     output: text(s.output, 120),
     audio: s.audio !== false,
+    audioSource: captureId(s.audioSource),
     encoder: ENCODERS.has(s.encoder) ? s.encoder : "",
     maxKbps: Math.max(0, Math.min(500_000, Math.round(Number(s.maxKbps) || 0))),
     viewers: Math.max(1, Math.min(8, Math.round(Number(s.viewers) || 4))),
@@ -379,15 +386,21 @@ const WARMING_WAIT_MS = 30_000;
 
 function start(raw, warm = false) {
   const settings = cleanSettings(raw);
-  const key = JSON.stringify(settings);
+  const key = JSON.stringify({ ...settings, audio: undefined, audioSource: undefined });
   clearTimeout(warmTimer);
   warmTimer = warm ? setTimeout(() => void stop(), WARM_MS) : null;
-  if (run && run.key === key && (state.running || state.starting)) return run.promise;
+  if (run && run.key === key && (state.running || state.starting)) {
+    const current = run;
+    return current.promise.then((result) => {
+      if (result.ok && run === current) setAudio(settings.audio, settings.audioSource);
+      return result;
+    });
+  }
   // each start knows itself: one that a newer start replaced steps aside and leaves the new one alone
   const r = { key, promise: null };
   run = r;
   r.promise = (async () => {
-    if (state.running || state.starting) await stop();
+    if (state.running || state.starting) await stop(r);
     if (run !== r) return { ok: false, error: "replaced" };
     return launch(settings, r);
   })();
@@ -467,9 +480,9 @@ async function launch(settings, r) {
   }
 }
 
-function stop() {
+function stop(replacement = null) {
   const p = child;
-  run = null;
+  run = replacement;
   warming = null;
   clearTimeout(warmTimer);
   warmTimer = null;
@@ -518,10 +531,11 @@ function helperJson(args, timeoutMs) {
     let out = "";
     let err = "";
     const timer = setTimeout(() => c.kill(), timeoutMs);
-    c.stdout.on("data", (d) => (out = (out + d.toString()).slice(-8192)));
+    c.stdout.setEncoding("utf8");
+    c.stdout.on("data", (d) => (out = (out + d).slice(-131072)));
     c.stderr.on("data", (d) => (err = (err + d.toString()).slice(-2000)));
     c.on("error", () => resolve({ ok: false }));
-    c.on("exit", (code) => {
+    c.on("close", (code) => {
       clearTimeout(timer);
       try {
         resolve(code === 0 ? { ok: true, data: JSON.parse(out.trim().split(/\r?\n/).pop() || "null") } : { ok: false, error: err.trim() });
@@ -602,7 +616,7 @@ function startTunnel(settings, port) {
   const v6 = netcheck.v6Addresses();
   const p = spawn(
     exe,
-    ["tunnel", "host", String(port), String(settings.udpPort), settings.audio ? "1" : "0", String(process.pid), lan.join(","), v6.join(",")],
+    ["tunnel", "host", String(port), String(settings.udpPort), settings.audio ? "1" : "0", String(process.pid), lan.join(","), v6.join(","), settings.audioSource],
     { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
   );
   const t = { child: p, ready: false, stopping: false, nat: "", cands: [], waiting: new Map() };
@@ -735,11 +749,11 @@ function dropViewer(id) {
 }
 
 /** The computer's sound to viewers on or off, during the stream too. */
-function setAudio(on) {
+function setAudio(on, source) {
   if (!tunnel) return;
   streamLog("host", `sound ${on ? "on" : "off"}`);
   try {
-    tunnel.child.stdin.write(`audio ${on ? 1 : 0}\n`);
+    tunnel.child.stdin.write(`audio ${on ? 1 : 0} ${source}\n`);
   } catch {
     // gone with the tunnel
   }
@@ -923,10 +937,13 @@ function init(opts) {
     if (!state.running && !state.starting && installed()) void start(settings, true);
   });
   handle(ipcMain, "app:sun-stop", () => stop());
-  handle(ipcMain, "app:sun-devices", () => ({ displays: displays() }));
+  handle(ipcMain, "app:sun-devices", async () => {
+    const result = await helperJson(["audio-outputs"], 5000);
+    return { displays: displays(), outputs: Array.isArray(result.data) ? result.data : [] };
+  });
   handle(ipcMain, "app:sun-peer", (_e, id, key, nat, cands) => addViewer(String(id), String(key), String(nat), cands));
   handle(ipcMain, "app:sun-drop", (_e, id) => dropViewer(String(id)));
-  handle(ipcMain, "app:sun-audio", (_e, on) => setAudio(!!on));
+  handle(ipcMain, "app:sun-audio", (_e, on, source) => setAudio(!!on, captureId(source)));
   handle(ipcMain, "app:sun-approve", async (_e, id, pin, name) => {
     if (!PAIRING_ID.test(String(id)) || !/^\d{4}$/.test(String(pin))) return { ok: false };
     const res = await api("POST", "/api/pin", { pairing_id: String(id), pin: String(pin), name: String(name ?? "").slice(0, 255) });

@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { LocalVideoTrack, RemoteVideoTrack } from "livekit-client";
 
+import { toggleShareAudio } from "../app.ts";
+import { hasAppAudio } from "../desktop.ts";
 import { t } from "../i18n/index.ts";
-import { ml, setStreamSink } from "../moonlight.ts";
 import { voice } from "../voice/voice.ts";
 
 /**
@@ -92,22 +93,21 @@ export function popOut(key: string, track: Track, title: string, onClose?: () =>
     .bar {
       position: fixed; top: 10px; right: 10px; display: flex; align-items: center; gap: 6px;
       font: 12px "Segoe UI", system-ui, sans-serif; color: #fff;
-      transition: opacity .25s;
+      transition: opacity .25s; max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: flex-end;
     }
-    .bar.hidden { opacity: 0; }
+    .bar.hidden:not(:focus-within):not(:hover) { opacity: 0; }
+    :fullscreen .bar.hidden { opacity: 1; }
     .bar > * {
       height: 30px; box-sizing: border-box; border: 0; border-radius: 8px;
       background: rgba(0, 0, 0, 0.62); color: #fff; font: inherit;
     }
     .bar button { width: 30px; padding: 0; display: grid; place-items: center; cursor: pointer; }
-    .bar button:hover, .bar select:hover { background: rgba(0, 0, 0, 0.85); }
+    .bar button:hover { background: rgba(0, 0, 0, 0.85); }
     .bar button.off { color: #ff8a8c; }
     .bar .vol { display: flex; align-items: center; gap: 6px; padding: 0 8px; }
-    .bar .vol input { width: 110px; }
+    .bar .vol input { width: min(110px, 30vw); }
     .bar .vol input:disabled { opacity: 0.4; }
     .bar .vol span { min-width: 34px; text-align: right; }
-    .bar select { padding: 0 6px; max-width: 220px; }
-    .bar select option { background: #1e1f24; }
     svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }`;
   doc.head.appendChild(style);
 
@@ -150,9 +150,7 @@ const ICON_FULLSCREEN = '<svg viewBox="0 0 16 16"><path d="M2.6 6V2.6h3.4M13.4 6
 
 /**
  * The bar in the corner of the window: the stream's sound on or off, its
- * volume and, for a Sunshine stream, where its sound plays, as on the tile
- * in the call; and full screen. It shows while the mouse moves and hides
- * after a moment, in full screen too. It follows the call: a change made on
+ * volume and full screen. Controls stay visible in full screen. A change on
  * the tile shows here, and the other way round.
  */
 function soundBar(w: Window, key: string, fullscreen: () => void): () => void {
@@ -171,67 +169,56 @@ function soundBar(w: Window, key: string, fullscreen: () => void): () => void {
   range.step = "1";
   const pct = doc.createElement("span");
   vol.append(range, pct);
-  const sink = doc.createElement("select");
-  sink.title = t("ml.sink");
   const full = doc.createElement("button");
-  full.title = t("call.fullscreen");
-  full.innerHTML = ICON_FULLSCREEN;
+  const updateFull = () => {
+    full.title = t(doc.fullscreenElement ? "call.exitFull" : "call.fullscreen");
+    full.innerHTML = doc.fullscreenElement
+      ? '<svg viewBox="0 0 16 16"><path d="M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4"/></svg>'
+      : ICON_FULLSCREEN;
+    full.setAttribute("aria-label", full.title);
+  };
+  updateFull();
   full.addEventListener("click", fullscreen);
-  bar.append(mute, vol, sink, full);
+  bar.append(mute, vol, full);
   doc.body.appendChild(bar);
 
   const stream = () => {
     const v = voice.getState().videos.find((x) => x.key === key);
-    return v?.screen ? voice.getState().streams.find((s) => s.identity === v.identity && !s.local && s.hasAudio) : undefined;
+    return v?.screen ? voice.getState().streams.find((s) => s.identity === v.identity && (s.local ? hasAppAudio && !!voice.getState().share?.sourceId : s.hasAudio)) : undefined;
   };
   mute.addEventListener("click", () => {
     const s = stream();
-    if (s) voice.setStreamMuted(s.userId, !s.muted);
+    if (s?.local) void toggleShareAudio();
+    else if (s) voice.setStreamMuted(s.userId, !s.muted);
   });
   range.addEventListener("input", () => {
     const s = stream();
-    if (s) voice.setStreamVolume(s.userId, Number(range.value));
+    if (s && !s.local) voice.setStreamVolume(s.userId, Number(range.value));
   });
-  sink.addEventListener("change", () => setStreamSink(sink.value));
-
-  let sinkList = "";
   const render = () => {
     const s = stream();
-    mute.style.display = vol.style.display = s ? "" : "none";
-    sink.style.display = s?.sunshine ? "" : "none";
-    if (s) {
+    mute.style.display = s ? "" : "none";
+    vol.style.display = s && !s.local ? "" : "none";
+    if (s?.local) {
+      const on = !!voice.getState().share?.audio;
+      mute.title = t("share.audio");
+      mute.className = on ? "" : "off";
+      mute.setAttribute("aria-label", mute.title);
+      mute.setAttribute("aria-pressed", String(on));
+      mute.innerHTML = on ? ICON_VOLUME : ICON_VOLUME_OFF;
+    } else if (s) {
       mute.className = s.muted ? "off" : "";
       mute.title = s.muted ? t("share.unmuteSound") : t("share.muteSound");
       mute.innerHTML = s.muted ? ICON_VOLUME_OFF : ICON_VOLUME;
-      // not while it is being dragged here: the value comes back the same
-      if (doc.activeElement !== range) range.value = String(s.volume);
+      if (range.value !== String(s.volume)) range.value = String(s.volume);
+      range.setAttribute("aria-label", vol.title);
+      mute.setAttribute("aria-label", mute.title);
       range.disabled = s.muted;
       pct.textContent = `${s.volume}%`;
     }
-    if (s?.sunshine) {
-      const speakers = voice.getState().devices.speakers;
-      const list = JSON.stringify(speakers);
-      if (list !== sinkList) {
-        sinkList = list;
-        sink.replaceChildren();
-        const first = doc.createElement("option");
-        first.value = "";
-        first.textContent = `${t("popout.output")}: ${t("ml.sink.call")}`;
-        sink.appendChild(first);
-        for (const d of speakers) {
-          const o = doc.createElement("option");
-          o.value = d.id;
-          o.textContent = `${t("popout.output")}: ${d.label}`;
-          sink.appendChild(o);
-        }
-      }
-      sink.value = ml.get().sink;
-    }
   };
   render();
-  if (!voice.getState().devices.speakers.length) void voice.refreshDevices();
   const offVoice = voice.subscribe(render);
-  const offMl = ml.subscribe(render);
 
   // seen while the mouse moves or rests on the bar, gone after a moment otherwise
   let timer = 0;
@@ -239,18 +226,23 @@ function soundBar(w: Window, key: string, fullscreen: () => void): () => void {
     bar.classList.remove("hidden");
     doc.body.style.cursor = "";
     w.clearTimeout(timer);
+    if (doc.fullscreenElement) return;
     timer = w.setTimeout(() => {
-      if (bar.matches(":hover") || doc.activeElement === sink) return;
+      if (bar.matches(":hover, :focus-within")) return;
       bar.classList.add("hidden");
-      if (doc.fullscreenElement) doc.body.style.cursor = "none";
     }, 2500);
   };
+  const onFullscreen = () => { updateFull(); wake(); };
+  doc.addEventListener("fullscreenchange", onFullscreen);
   doc.addEventListener("mousemove", wake);
+  bar.addEventListener("focusout", wake);
+  bar.addEventListener("mouseleave", wake);
   wake();
 
   return () => {
+    doc.removeEventListener("fullscreenchange", onFullscreen);
+    doc.removeEventListener("mousemove", wake);
     offVoice();
-    offMl();
     w.clearTimeout(timer);
   };
 }

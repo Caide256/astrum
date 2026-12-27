@@ -61,7 +61,7 @@ function UpdateButton() {
  * window, not to the page, whatever lies over it. The buttons of a stream in
  * full screen, in the top right corner, then vanished under the cursor.
  */
-function usePageFullscreen(): boolean {
+export function usePageFullscreen(): boolean {
   const [full, setFull] = useState(() => !!document.fullscreenElement);
   useEffect(() => {
     const on = () => setFull(!!document.fullscreenElement);
